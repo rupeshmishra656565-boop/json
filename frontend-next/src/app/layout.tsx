@@ -37,6 +37,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <footer className="container footer">
           JSON keys are like passwords — they can use your $300 trial credit.
           Store the zip safely and never share it or commit it to git.
+          <br />
+          <a href="/privacy">Privacy Policy</a>
         </footer>
       </body>
     </html>
