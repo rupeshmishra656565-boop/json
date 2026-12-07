@@ -28,6 +28,30 @@ CONSTRAINT = "iam.disableServiceAccountKeyCreation"
 POLICY_NAME = CONSTRAINT
 
 
+def _status(e: HttpError) -> int:
+    """HttpError status, robust to int / str / missing resp."""
+    try:
+        return int(getattr(e.resp, "status", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _is_not_found(e: HttpError) -> bool:
+    # A project with no project-level policy yet returns 404
+    # POLICY_NOT_FOUND on GET — that is normal, not a failure:
+    # it just means we need to CREATE the policy, not PATCH it.
+    # Check status (int or str) AND the error body, because some
+    # client versions surface the status as a string.
+    if _status(e) == 404:
+        return True
+    text = ""
+    try:
+        text = (e.content or b"").decode("utf-8", "ignore")
+    except Exception:
+        pass
+    return "POLICY_NOT_FOUND" in text or "POLICY_NOT_FOUND" in str(e)
+
+
 def _policy_body(project_id: str) -> dict:
     # A boolean policy with enforced=False = "Off" in the console.
     return {
@@ -49,23 +73,35 @@ def disable_key_creation_policy(credentials, project_id: str) -> str:
         existing = org.projects().policies().get(
             name=f"{parent}/policies/{POLICY_NAME}").execute()
     except HttpError as e:
-        if e.resp.status == 404:
+        if _is_not_found(e):
             existing = None
-        elif e.resp.status in (403, 400):
+        elif _status(e) in (403, 400):
             # No org attached, or no policyAdmin on the org — nothing to fix.
             return "skipped-no-org"
-        raise
+        else:
+            # NOTE: the bare `raise` must be under `else:` — a bare
+            # `raise` after the if/elif runs even when 404 was handled
+            # above, which made every missing-policy GET fail the job.
+            raise
     try:
         if existing:
-            org.projects().policies().patch(
-                name=f"{parent}/policies/{POLICY_NAME}",
-                updateMask="spec",
-                body=_policy_body(project_id)).execute()
+            try:
+                org.projects().policies().patch(
+                    name=f"{parent}/policies/{POLICY_NAME}",
+                    updateMask="spec",
+                    body=_policy_body(project_id)).execute()
+            except HttpError as e:
+                if _is_not_found(e):
+                    # Policy vanished between GET and PATCH — create it.
+                    org.projects().policies().create(
+                        parent=parent, body=_policy_body(project_id)).execute()
+                    return "created"
+                raise
             return "updated"
         org.projects().policies().create(
             parent=parent, body=_policy_body(project_id)).execute()
         return "created"
     except HttpError as e:
-        if e.resp.status == 403:
+        if _status(e) == 403:
             return "skipped-no-permission"
         raise
