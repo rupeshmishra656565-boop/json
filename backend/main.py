@@ -7,7 +7,11 @@ root .env.production.example).
 Endpoints:
   GET  /health                  -> {"status": "ok"} (hosting health checks)
   GET  /                        -> the frontend (frontend/index.html)
-  GET  /auth/login              -> redirect to Google sign-in
+  POST /api/access/verify       -> enter a Hydra Crypto access key (5 min, single-use)
+  GET  /api/access/status       -> does this browser have access?
+  POST /api/admin/keys          -> admin generates a new access key
+  GET  /api/admin/keys          -> admin lists active access keys
+  GET  /auth/login              -> redirect to Google sign-in (needs access key first)
   GET  /auth/callback           -> Google redirects back here; creates a session
   GET  /auth/logout             -> clear session
   GET  /api/me                  -> signed-in email + list of the user's projects
@@ -26,6 +30,8 @@ Deploy (production): see DEPLOY-PRODUCTION.md at the project root.
 import asyncio
 import os
 import secrets
+import string
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -156,6 +162,72 @@ JOBS: dict[str, dict] = {}
 # state (OAuth CSRF) -> True, one-time use
 OAUTH_STATES: set[str] = set()
 
+# ---------------------------------------------------------------- access keys
+# "Key login" gate, by Hydra Crypto.
+# Admin generates a key (POST /api/admin/keys, admin secret required).
+# Each key is single-use and expires 5 minutes (300 s) after generation
+# if it is not used. Once a user enters a valid key, they get an
+# access session (cookie, 1 hour) and can then do Google login and
+# extraction — the 5-minute limit is on the KEY, not on their session,
+# because an extraction takes longer than 5 minutes.
+# Keys live in memory, like sessions/jobs: Render free tier sleep /
+# restart wipes them, and the admin must generate new ones.
+ACCESS_KEY_TTL_SECONDS = 300
+ACCESS_SESSION_TTL_SECONDS = 3600
+ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
+# code -> {"created_at": float, "expires_at": float, "used": bool}
+ACCESS_KEYS: dict[str, dict] = {}
+
+
+def _new_access_key() -> str:
+    alphabet = string.ascii_uppercase + string.digits
+    while True:
+        code = "HYDRA-" + "".join(secrets.choice(alphabet) for _ in range(4)) \
+            + "-" + "".join(secrets.choice(alphabet) for _ in range(4))
+        if code not in ACCESS_KEYS:
+            return code
+
+
+def _access_key_status(code: str) -> dict | None:
+    key = ACCESS_KEYS.get(code)
+    if not key:
+        return None
+    now = time.time()
+    return {
+        "code": code,
+        "used": key["used"],
+        "expires_in_seconds": max(0, int(key["expires_at"] - now)),
+        "expired": now >= key["expires_at"],
+    }
+
+
+def _require_admin(request: Request) -> None:
+    if not ADMIN_SECRET:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin access keys are not configured — set ADMIN_SECRET "
+                   "in the hosting dashboard (Render env vars).",
+        )
+    if request.headers.get("X-Admin-Secret") != ADMIN_SECRET:
+        raise HTTPException(status_code=401, detail="Wrong admin secret")
+
+
+def _has_access(request: Request) -> bool:
+    cookie = request.cookies.get("access")
+    if not cookie:
+        return False
+    try:
+        payload = signer.loads(cookie)
+    except BadSignature:
+        return False
+    return isinstance(payload, str) and payload.startswith("access:")
+
+
+def _require_access(request: Request) -> None:
+    if not _has_access(request):
+        raise HTTPException(
+            status_code=401, detail="Access key required — enter a key first")
+
 
 # ---------------------------------------------------------------- helpers
 def _home_url() -> str:
@@ -224,9 +296,58 @@ def index():
     return (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
 
 
+# ---------------------------------------------------------------- access keys
+@app.get("/api/access/status")
+def access_status(request: Request):
+    return {"has_access": _has_access(request)}
+
+
+@app.post("/api/access/verify")
+async def access_verify(request: Request):
+    body = await request.json()
+    code = (body.get("key") or "").strip().upper()
+    key = ACCESS_KEYS.get(code)
+    if not key:
+        raise HTTPException(status_code=401, detail="Wrong key — ask the admin for a new key")
+    if key["used"]:
+        raise HTTPException(status_code=401, detail="This key was already used — ask the admin for a new key")
+    if time.time() >= key["expires_at"]:
+        raise HTTPException(status_code=401, detail="This key expired after 5 minutes — ask the admin for a new key")
+    key["used"] = True
+    resp = {"ok": True}
+    from fastapi.responses import JSONResponse
+    out = JSONResponse(resp)
+    out.set_cookie("access", signer.dumps(f"access:{code}"),
+                   max_age=ACCESS_SESSION_TTL_SECONDS, **_cookie_kwargs())
+    return out
+
+
+@app.post("/api/admin/keys")
+def admin_create_key(request: Request):
+    _require_admin(request)
+    code = _new_access_key()
+    now = time.time()
+    ACCESS_KEYS[code] = {"created_at": now, "expires_at": now + ACCESS_KEY_TTL_SECONDS, "used": False}
+    return {"code": code, "expires_in_seconds": ACCESS_KEY_TTL_SECONDS}
+
+
+@app.get("/api/admin/keys")
+def admin_list_keys(request: Request):
+    _require_admin(request)
+    return {"keys": [s for s in (_access_key_status(c) for c in list(ACCESS_KEYS)) if s]}
+
+
+@app.post("/api/admin/keys/{code}/revoke")
+def admin_revoke_key(code: str, request: Request):
+    _require_admin(request)
+    ACCESS_KEYS.pop(code.upper(), None)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- auth
 @app.get("/auth/login")
-def login():
+def login(request: Request):
+    _require_access(request)
     if not os.environ.get("GOOGLE_CLIENT_ID") or not os.environ.get("GOOGLE_CLIENT_SECRET"):
         raise HTTPException(
             status_code=503,
@@ -282,6 +403,7 @@ def logout(request: Request):
 # ---------------------------------------------------------------- api
 @app.get("/api/me")
 def me(request: Request):
+    _require_access(request)
     _, session = _require_session(request)
     creds = session["credentials"]
     # Email via the userinfo endpoint through the oauth2 service.
@@ -301,6 +423,7 @@ def me(request: Request):
 
 @app.post("/api/start")
 async def start(request: Request):
+    _require_access(request)
     _, session = _require_session(request)
     body = await request.json()
     project_id = (body.get("project_id") or "").strip()

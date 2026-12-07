@@ -219,6 +219,33 @@ label { font-weight: 650; font-size: 14px; display: block; margin-top: 14px; col
 .howto { padding-left: 20px; }
 .howto li { margin: 6px 0; }
 
+/* ---------- Hydra Crypto branding ---------- */
+.hydra-badge {
+  font-size: 12px; font-weight: 700; white-space: nowrap;
+  color: #fff; background: linear-gradient(135deg, #0f172a, #7c3aed);
+  padding: 6px 11px; border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(124, 58, 237, 0.35);
+}
+.hydra-banner {
+  display: inline-block; font-size: 13px; font-weight: 800; letter-spacing: 0.08em;
+  text-transform: uppercase; color: #fff;
+  background: linear-gradient(135deg, #0f172a, #7c3aed, #2563eb);
+  padding: 8px 16px; border-radius: 999px; margin-bottom: 16px;
+  box-shadow: 0 4px 16px rgba(124, 58, 237, 0.35);
+}
+.hydra-footer {
+  display: inline-block; font-weight: 800; letter-spacing: 0.04em;
+  color: #7c3aed; font-size: 14px;
+}
+.key-gate { max-width: 420px; margin: 20px auto 0; text-align: left; }
+.key-gate h2 { text-align: center; }
+.key-gate p { text-align: center; }
+.key-input {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 17px; font-weight: 700; letter-spacing: 0.08em; text-align: center;
+  text-transform: uppercase;
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 640px) {
   h1, .hero h1 { font-size: 30px; }

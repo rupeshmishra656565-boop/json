@@ -29,12 +29,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               JSON Extractor
               <small>Google Cloud · Gemini keys</small>
             </span>
+            <span className="hydra-badge" title="Built by Hydra Crypto">✦ by Hydra Crypto</span>
             <span className="header-spacer" />
             <span className="header-pill">3 keys · One zip</span>
           </div>
         </header>
         <main className="container">{children}</main>
         <footer className="container footer">
+          <span className="hydra-footer">✦ Built by Hydra Crypto</span>
+          <br />
           JSON keys are like passwords — they can use your $300 trial credit.
           Store the zip safely and never share it or commit it to git.
           <br />

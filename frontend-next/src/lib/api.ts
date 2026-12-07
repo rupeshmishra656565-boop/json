@@ -65,6 +65,63 @@ export function loginUrl(): string {
   return `${API_BASE}/auth/login`;
 }
 
+export async function fetchAccessStatus(): Promise<boolean> {
+  const res = await apiFetch("/api/access/status");
+  if (!res.ok) return false;
+  return ((await res.json()) as { has_access: boolean }).has_access;
+}
+
+export async function verifyAccessKey(key: string): Promise<void> {
+  const res = await apiFetch("/api/access/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Wrong key (${res.status})`);
+  }
+}
+
+export interface AdminKey {
+  code: string;
+  used: boolean;
+  expires_in_seconds: number;
+  expired: boolean;
+}
+
+export async function generateAdminKey(secret: string): Promise<AdminKey> {
+  const res = await apiFetch("/api/admin/keys", {
+    method: "POST",
+    headers: { "X-Admin-Secret": secret },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Could not generate key (${res.status})`);
+  }
+  const data = (await res.json()) as { code: string; expires_in_seconds: number };
+  return { code: data.code, used: false, expires_in_seconds: data.expires_in_seconds, expired: false };
+}
+
+export async function listAdminKeys(secret: string): Promise<AdminKey[]> {
+  const res = await apiFetch("/api/admin/keys", {
+    headers: { "X-Admin-Secret": secret },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Could not list keys (${res.status})`);
+  }
+  return ((await res.json()) as { keys: AdminKey[] }).keys;
+}
+
+export async function revokeAdminKey(secret: string, code: string): Promise<void> {
+  const res = await apiFetch(`/api/admin/keys/${encodeURIComponent(code)}/revoke`, {
+    method: "POST",
+    headers: { "X-Admin-Secret": secret },
+  });
+  if (!res.ok) throw new Error(`Could not revoke key (${res.status})`);
+}
+
 export function logoutUrl(): string {
   return `${API_BASE}/auth/logout`;
 }

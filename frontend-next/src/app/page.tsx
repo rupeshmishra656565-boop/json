@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { fetchMe, loginUrl } from "@/lib/api";
+import { fetchMe, loginUrl, fetchAccessStatus, verifyAccessKey } from "@/lib/api";
 
 function GoogleG() {
   return (
@@ -19,12 +19,20 @@ export default function LoginPage() {
   const router = useRouter();
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [hasAccess, setHasAccess] = useState(false);
+  const [keyInput, setKeyInput] = useState("");
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
 
   useEffect(() => {
-    fetchMe()
-      .then((me) => {
-        if (me) router.replace("/dashboard");
-        else setChecking(false);
+    fetchAccessStatus()
+      .then((ok) => {
+        setHasAccess(ok);
+        if (!ok) { setChecking(false); return; }
+        return fetchMe().then((me) => {
+          if (me) router.replace("/dashboard");
+          else setChecking(false);
+        });
       })
       .catch((e: Error) => {
         setError(e.message);
@@ -32,9 +40,25 @@ export default function LoginPage() {
       });
   }, [router]);
 
+  async function submitKey() {
+    if (!keyInput.trim()) { setKeyError("Enter your access key first."); return; }
+    setVerifying(true);
+    setKeyError(null);
+    try {
+      await verifyAccessKey(keyInput.trim());
+      setHasAccess(true);
+      setChecking(false);
+    } catch (e) {
+      setKeyError(e instanceof Error ? e.message : "Wrong key.");
+    } finally {
+      setVerifying(false);
+    }
+  }
+
   return (
     <>
       <div className="card hero">
+        <div className="hydra-banner">✦ by Hydra Crypto</div>
         <span className="eyebrow">Made for $300 free-trial projects</span>
         <h1>Get 3 Gemini JSON keys<br />in one click.</h1>
         <p className="lead">
@@ -42,16 +66,38 @@ export default function LoginPage() {
           zip with 3 Gemini service-account JSON keys. No browser clicking —
           the backend calls the official Google Cloud APIs.
         </p>
-        <div className="hero-actions">
-          {checking ? (
-            <p className="muted">Checking if you are already signed in…</p>
-          ) : (
-            <a className="button button-google" href={loginUrl()}>
-              <GoogleG /> Continue with Google
-            </a>
-          )}
-          <span className="muted">No billing check · No paid upgrade</span>
-        </div>
+        {!hasAccess ? (
+          <div className="key-gate">
+            <h2>Enter your access key</h2>
+            <p className="muted">
+              This site is locked. Ask the admin for a key — each key works
+              once and expires after 5 minutes.
+            </p>
+            <input
+              className="key-input"
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value.toUpperCase())}
+              onKeyDown={(e) => { if (e.key === "Enter") submitKey(); }}
+              placeholder="HYDRA-XXXX-XXXX"
+              autoComplete="off"
+            />
+            <button className="button button-block" onClick={submitKey} disabled={verifying}>
+              {verifying ? "Checking key…" : "Unlock with key"}
+            </button>
+            {keyError && <p className="alert alert-error" role="alert">{keyError}</p>}
+          </div>
+        ) : (
+          <div className="hero-actions">
+            {checking ? (
+              <p className="muted">Checking if you are already signed in…</p>
+            ) : (
+              <a className="button button-google" href={loginUrl()}>
+                <GoogleG /> Continue with Google
+              </a>
+            )}
+            <span className="muted">No billing check · No paid upgrade</span>
+          </div>
+        )}
         {error && (
           <p className="alert alert-error" role="alert">
             Could not reach the backend: {error} — is the backend running?
