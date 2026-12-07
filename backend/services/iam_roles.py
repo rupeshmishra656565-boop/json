@@ -27,7 +27,12 @@ def add_roles(credentials, project_id: str, sa_email: str,
               roles: list[str] | None = None) -> None:
     roles = roles or ROLES
     crm = authed_service(credentials, "cloudresourcemanager", "v1")
-    resource = f"projects/{project_id}"
+    # CRM v1 path is v1/projects/{resource}:getIamPolicy, where {resource}
+    # is just the project ID (e.g. "my-project-id") — NOT "projects/<id>".
+    # Passing "projects/<id>" makes the URL
+    # .../v1/projects/projects%2F<id>:getIamPolicy and Google returns 400
+    # "Request contains an invalid argument."
+    resource = project_id
     policy = crm.projects().getIamPolicy(resource=resource, body={}).execute()
     bindings = policy.get("bindings", [])
     member = f"serviceAccount:{sa_email}"
