@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google Cloud JSON Extractor</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 48px auto; padding: 0 20px; color: #1a1a1a; }
+  h1 { font-size: 24px; }
+  p, li { line-height: 1.5; }
+  button, select { font-size: 16px; padding: 10px 16px; margin: 6px 0; }
+  button { background: #1a73e8; color: #fff; border: 0; border-radius: 8px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.secondary { background: #eee; color: #1a1a1a; }
+  #progress { background: #f6f8fa; border-radius: 8px; padding: 12px 16px; white-space: pre-wrap; font-family: monospace; font-size: 14px; min-height: 60px; }
+  .warn { background: #fef3c7; border: 1px solid #f59e0b; border-radius: 8px; padding: 12px 16px; }
+  .hidden { display: none; }
+  .muted { color: #666; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Google Cloud JSON Extractor</h1>
+<p class="muted">Sign in with Google, pick your $300 free-trial project, and get a zip with 3 Gemini service-account JSON keys. No billing check, no paid upgrade.</p>
+
+<div id="login-box">
+  <a href="/auth/login"><button>Login with Google</button></a>
+</div>
+
+<div id="app" class="hidden">
+  <p>Signed in as <strong id="email"></strong> · <a href="/auth/logout">Sign out</a></p>
+  <label for="project">Google Cloud project</label><br>
+  <select id="project"></select><br>
+  <button id="start">Start extraction</button>
+  <h3>Progress</h3>
+  <div id="progress">Not started yet.</div>
+  <div id="download-box" class="hidden">
+    <a id="download-link" href="#"><button>Download gemini-keys.zip</button></a>
+    <p class="muted">One-time download. The files are deleted from the server after download or after 10 minutes. Store the zip safely.</p>
+  </div>
+</div>
+
+<script>
+async function loadMe() {
+  const r = await fetch('/api/me');
+  if (!r.ok) return; // not signed in
+  const data = await r.json();
+  document.getElementById('login-box').classList.add('hidden');
+  document.getElementById('app').classList.remove('hidden');
+  document.getElementById('email').textContent = data.email || '';
+  const sel = document.getElementById('project');
+  sel.innerHTML = '';
+  data.projects.forEach(p => {
+    const o = document.createElement('option');
+    o.value = p.projectId; o.textContent = p.name + ' (' + p.projectId + ')';
+    sel.appendChild(o);
+  });
+  if (!data.projects.length) sel.innerHTML = '<option value="">No projects found — create one in Google Cloud first</option>';
+}
+
+let pollTimer = null;
+async function poll(jobId) {
+  const r = await fetch('/api/jobs/' + jobId);
+  const j = await r.json();
+  document.getElementById('progress').textContent = j.progress.join('\n');
+  if (j.status === 'done') {
+    clearInterval(pollTimer);
+    document.getElementById('download-link').href = '/api/download/' + jobId;
+    document.getElementById('download-box').classList.remove('hidden');
+    document.getElementById('start').disabled = false;
+  } else if (j.status === 'failed' || j.status === 'expired') {
+    clearInterval(pollTimer);
+    document.getElementById('progress').textContent += '\n\nFAILED: ' + (j.error || j.status);
+    document.getElementById('start').disabled = false;
+  }
+}
+
+document.getElementById('start').addEventListener('click', async () => {
+  const projectId = document.getElementById('project').value;
+  if (!projectId) return;
+  document.getElementById('start').disabled = true;
+  document.getElementById('download-box').classList.add('hidden');
+  document.getElementById('progress').textContent = 'Starting…';
+  const r = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: projectId }) });
+  const data = await r.json();
+  pollTimer = setInterval(() => poll(data.job_id), 2000);
+  poll(data.job_id);
+});
+
+loadMe();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+.env
+.env.local
+.env.production
+backend/.env
+backend/tmp_keys/
+tmp_keys/
+__pycache__/
+.venv/
+*.pyc
+frontend-next/node_modules/
+frontend-next/.next/
+frontend-next/.env.local

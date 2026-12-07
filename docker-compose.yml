@@ -1,0 +1,55 @@
+# One-VPS production path (Option B in DEPLOY-PRODUCTION.md).
+#   cp .env.production.example .env.production
+#   # fill in .env.production (see that file), then:
+#   docker compose --env-file .env.production up -d --build
+#   # open https://<your-domain>  (put a reverse proxy / TLS in front,
+#   # e.g. Caddy or nginx — see DEPLOY-PRODUCTION.md)
+#
+# Single instance only: sessions/jobs are in-memory in the backend
+# (see backend/main.py). Do not scale `backend` past 1 replica without
+# moving SESSIONS/JOBS to Redis first.
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      ENV: production
+      PORT: "8000"
+      # No localhost defaults here on purpose: if .env.production is
+      # missing these, the backend fails visibly at login (503, "REDIRECT_URI
+      # is not set") instead of silently redirecting to localhost.
+      FRONTEND_URL: ${FRONTEND_URL}
+      REDIRECT_URI: ${REDIRECT_URI}
+      CORS_ORIGINS: ${FRONTEND_URL}
+    # No public port: the backend is only reachable through the frontend
+    # proxy (same-origin rewrites). Keep it off the public internet.
+    expose:
+      - "8000"
+    volumes:
+      - backend-tmp:/app/tmp_keys
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build: ./frontend-next
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      # Server-side rewrite target — the frontend container talks to the
+      # backend container by its service name, not via the public internet.
+      API_BASE_URL: http://backend:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  backend-tmp:

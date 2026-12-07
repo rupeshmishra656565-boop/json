@@ -1,0 +1,66 @@
+"""Step C — fix the DisableServiceAccountKeyCreation org policy (once only).
+
+Console path this replaces: IAM & Admin > Organization policies >
+search "DisableServiceAccountKeyCreation" > active policy >
+Manage policy > Override parent's policy > Add a rule >
+Enforcement: Off > Done > Set policy.
+
+Notes from the earlier analysis:
+- In organisations created on/after 3 May 2024 this constraint is
+  enforced by default, which is why key creation is refused until it
+  is turned off.
+- Needs role roles/orgpolicy.policyAdmin on the organisation.
+- If the project has NO organisation (plain free-trial project), there
+  is no policy to fix — skip this step entirely.
+- The change can take up to ~15 minutes to propagate. The job runner
+  does not fail on that: key creation retries for up to 15 minutes.
+"""
+from googleapiclient.errors import HttpError
+
+from .helpers import authed_service
+
+CONSTRAINT = "iam.disableServiceAccountKeyCreation"
+POLICY_NAME = "constraints/iam.disableServiceAccountKeyCreation"
+
+
+def _policy_body(project_id: str) -> dict:
+    # A boolean policy with enforced=False = "Off" in the console.
+    return {
+        "name": f"projects/{project_id}/policies/{POLICY_NAME}",
+        "spec": {
+            # Boolean policy: enforce=False is "Off" in the console.
+            # (Must be a JSON boolean, not the string "false".)
+            "rules": [{"enforce": False}],
+            "inheritFromParent": False,
+        },
+    }
+
+
+def disable_key_creation_policy(credentials, project_id: str) -> str:
+    """Returns 'updated' | 'created' | 'skipped-no-org' | 'skipped-no-permission'."""
+    org = authed_service(credentials, "orgpolicy", "v2")
+    parent = f"projects/{project_id}"
+    try:
+        existing = org.projects().policies().get(
+            name=f"{parent}/policies/{POLICY_NAME}").execute()
+    except HttpError as e:
+        if e.resp.status == 404:
+            existing = None
+        elif e.resp.status in (403, 400):
+            # No org attached, or no policyAdmin on the org — nothing to fix.
+            return "skipped-no-org"
+        raise
+    try:
+        if existing:
+            org.projects().policies().patch(
+                name=f"{parent}/policies/{POLICY_NAME}",
+                updateMask="spec",
+                body=_policy_body(project_id)).execute()
+            return "updated"
+        org.projects().policies().create(
+            parent=parent, body=_policy_body(project_id)).execute()
+        return "created"
+    except HttpError as e:
+        if e.resp.status == 403:
+            return "skipped-no-permission"
+        raise

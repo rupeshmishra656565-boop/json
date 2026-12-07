@@ -1,0 +1,352 @@
+"""FastAPI backend for the Google Cloud JSON extractor.
+
+Production-ready. Dev and production are the same code; behaviour is
+driven by environment variables (see backend/.env.example and the
+root .env.production.example).
+
+Endpoints:
+  GET  /health                  -> {"status": "ok"} (hosting health checks)
+  GET  /                        -> the frontend (frontend/index.html)
+  GET  /auth/login              -> redirect to Google sign-in
+  GET  /auth/callback           -> Google redirects back here; creates a session
+  GET  /auth/logout             -> clear session
+  GET  /api/me                  -> signed-in email + list of the user's projects
+  POST /api/start               -> start an extraction job {project_id}
+  GET  /api/jobs/{job_id}       -> job status + live progress log
+  GET  /api/download/{job_id}   -> download gemini-keys.zip (one-time, then deleted)
+
+Run locally (dev only):
+  cd backend && cp .env.example .env   # fill in GOOGLE_CLIENT_ID / SECRET
+  pip install -r requirements.txt
+  uvicorn main:app --reload --port 8000
+  Open http://localhost:8000
+
+Deploy (production): see DEPLOY-PRODUCTION.md at the project root.
+"""
+import asyncio
+import os
+import secrets
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from itsdangerous import BadSignature, URLSafeSerializer
+from starlette.background import BackgroundTask
+
+from auth.google_oauth import SESSIONS, build_auth_url, exchange_code, new_session_id
+from jobs.job_runner import JobFailed, run_extraction
+from services.helpers import authed_service
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent
+TMP_DIR = Path(os.environ.get("TMP_DIR", BASE_DIR / "tmp_keys"))
+DOWNLOAD_TTL = int(os.environ.get("DOWNLOAD_TTL_SECONDS", "600"))
+FRONTEND_DIR = BASE_DIR.parent / "frontend"
+
+# ------------------------------------------------------------------ env
+ENV = os.environ.get("ENV", os.environ.get("ENVIRONMENT", "development")).lower()
+PRODUCTION = ENV in ("production", "prod") or os.environ.get("PRODUCTION") == "1"
+
+_DEV_SECRETS = {"", "dev-secret-change-me", "change-me-to-a-random-string"}
+_SESSION_SECRET = os.environ.get("SESSION_SECRET", "")
+if PRODUCTION and _SESSION_SECRET in _DEV_SECRETS:
+    # Fail fast: a production server must never sign session cookies
+    # with a guessable default secret. Set a long random SESSION_SECRET
+    # in the hosting dashboard (generate with:
+    # python -c "import secrets; print(secrets.token_hex(32))").
+    raise RuntimeError(
+        "SESSION_SECRET is missing or still a dev default while "
+        "ENV=production. Set a long random SESSION_SECRET."
+    )
+signer = URLSafeSerializer(_SESSION_SECRET or "dev-secret-change-me")
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+# Cookies.
+# Primary path is the same-origin proxy: the browser only ever talks to
+# the frontend origin, which rewrites /api/* and /auth/* to this backend,
+# so SameSite=Lax + Secure (in production) is correct and sufficient —
+# including Vercel frontend + Render backend, because the browser still
+# sees only the frontend origin.
+# Only set COOKIE_SAMESITE=none if you call this backend directly from
+# the browser on a *different* origin. Browsers reject SameSite=None
+# without Secure, so that combination is refused in production.
+COOKIE_SECURE = _env_bool("COOKIE_SECURE", PRODUCTION)
+COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "lax").lower()
+if COOKIE_SAMESITE not in ("lax", "strict", "none"):
+    raise RuntimeError("COOKIE_SAMESITE must be lax, strict or none.")
+if PRODUCTION and COOKIE_SAMESITE == "none" and not COOKIE_SECURE:
+    raise RuntimeError("COOKIE_SAMESITE=none requires COOKIE_SECURE=1 in production.")
+
+
+def _cookie_kwargs() -> dict:
+    return {"httponly": True, "secure": COOKIE_SECURE,
+            "samesite": COOKIE_SAMESITE, "path": "/"}
+
+
+# Where the Next.js frontend lives. After Google login the user is sent
+# back here (default http://localhost:3000/dashboard in dev). In
+# production this is the live frontend URL, e.g.
+# https://json-extractor.vercel.app — set FRONTEND_URL to it.
+# Leave unset to keep the old single-page frontend at / as home.
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "").rstrip("/")
+
+# CORS: only the origins you list. No wildcard, ever, in production —
+# the same-origin proxy is the normal path, CORS is only a fallback for
+# direct browser calls to this backend. In dev the default is localhost.
+if os.environ.get("CORS_ORIGINS"):
+    _cors_origins = [o.strip() for o in os.environ["CORS_ORIGINS"].split(",") if o.strip()]
+elif FRONTEND_URL:
+    _cors_origins = [FRONTEND_URL]
+elif PRODUCTION:
+    _cors_origins = []  # proxy-only; no direct cross-origin calls allowed
+else:
+    _cors_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+if PRODUCTION and "*" in _cors_origins:
+    raise RuntimeError("CORS_ORIGINS must not contain '*' in production.")
+
+# REDIRECT_URI must match the OAuth client exactly. In production it must
+# be https://<your-frontend-domain>/auth/callback — the frontend proxies
+# /auth/callback to this backend, so Google redirects to the frontend
+# domain, never to the backend domain directly. See DEPLOY-PRODUCTION.md.
+REDIRECT_URI = os.environ.get("REDIRECT_URI", "")
+
+app = FastAPI(title="Google Cloud JSON Extractor")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if PRODUCTION:
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains")
+    return response
+
+# ------------------------------------------------------------------ state
+# PRODUCTION NOTE — single-instance state.
+# Sessions and jobs live in memory, in exactly two places:
+#   * SESSIONS — auth/google_oauth.py (session_id -> Google credentials)
+#   * JOBS     — here (job_id -> progress / zip path)
+# That is fine for one server (Render free tier, one VPS, Docker Compose).
+# If you ever run two or more backend instances behind a load balancer,
+# move both dicts to Redis (one shared store) and move the zip/JSON files
+# to a short-lived object store — the rest of the code does not need to
+# change, only these two stores and TMP_DIR. No tokens or keys are ever
+# logged or printed anywhere in this codebase.
+JOBS: dict[str, dict] = {}
+# state (OAuth CSRF) -> True, one-time use
+OAUTH_STATES: set[str] = set()
+
+
+# ---------------------------------------------------------------- helpers
+def _home_url() -> str:
+    """Where to send the user after login/logout: the Next.js app if
+    FRONTEND_URL is set, otherwise the built-in single-page frontend."""
+    return f"{FRONTEND_URL}/dashboard" if FRONTEND_URL else "/"
+
+
+def _delete_job_files(job_id: str) -> None:
+    job = JOBS.get(job_id)
+    if not job:
+        return
+    for p in [job.get("zip_path"), *(job.get("json_paths") or [])]:
+        if p:
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+    job["status"] = "expired"
+    job["zip_path"] = None
+
+
+def _session(request: Request) -> dict | None:
+    cookie = request.cookies.get("session")
+    if not cookie:
+        return None
+    try:
+        session_id = signer.loads(cookie)
+    except BadSignature:
+        return None
+    return SESSIONS.get(session_id)
+
+
+def _require_session(request: Request) -> tuple[str, dict]:
+    session = _session(request)
+    if not session:
+        raise HTTPException(status_code=401, detail="Not signed in")
+    return session["session_id"], session
+
+
+def _schedule_cleanup(job_id: str, delay: int = DOWNLOAD_TTL):
+    async def _cleanup():
+        await asyncio.sleep(delay)
+        _delete_job_files(job_id)
+
+    asyncio.create_task(_cleanup())
+
+
+# ---------------------------------------------------------------- health
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------- frontend
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- auth
+@app.get("/auth/login")
+def login():
+    if not os.environ.get("GOOGLE_CLIENT_ID") or not os.environ.get("GOOGLE_CLIENT_SECRET"):
+        raise HTTPException(
+            status_code=503,
+            detail="Google OAuth is not configured — set GOOGLE_CLIENT_ID and "
+                   "GOOGLE_CLIENT_SECRET in the hosting dashboard (see "
+                   "DEPLOY-PRODUCTION.md), not in a file.",
+        )
+    if not REDIRECT_URI:
+        raise HTTPException(
+            status_code=503,
+            detail="REDIRECT_URI is not set. In production it must be "
+                   "https://<your-frontend-domain>/auth/callback and must "
+                   "match the OAuth client exactly.",
+        )
+    if PRODUCTION and not REDIRECT_URI.startswith("https://"):
+        raise HTTPException(
+            status_code=503,
+            detail="REDIRECT_URI must be https:// in production "
+                   "(Google does not accept plain http for a live site).",
+        )
+    url, state = build_auth_url()
+    OAUTH_STATES.add(state)
+    resp = RedirectResponse(url)
+    resp.set_cookie("oauth_state", state, max_age=600, **_cookie_kwargs())
+    return resp
+
+
+@app.get("/auth/callback")
+def callback(request: Request, code: str = "", state: str = ""):
+    if state not in OAUTH_STATES or state != request.cookies.get("oauth_state"):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+    OAUTH_STATES.discard(state)
+    creds = exchange_code(code, state)
+    session_id = new_session_id()
+    SESSIONS[session_id] = {"session_id": session_id, "credentials": creds}
+    resp = RedirectResponse(_home_url())
+    resp.set_cookie("session", signer.dumps(session_id),
+                    max_age=3600, **_cookie_kwargs())
+    resp.delete_cookie("oauth_state", **_cookie_kwargs())
+    return resp
+
+
+@app.get("/auth/logout")
+def logout(request: Request):
+    session = _session(request)
+    if session:
+        SESSIONS.pop(session["session_id"], None)
+    resp = RedirectResponse(_home_url())
+    resp.delete_cookie("session", **_cookie_kwargs())
+    return resp
+
+
+# ---------------------------------------------------------------- api
+@app.get("/api/me")
+def me(request: Request):
+    _, session = _require_session(request)
+    creds = session["credentials"]
+    # Email via the userinfo endpoint through the oauth2 service.
+    oauth = authed_service(creds, "oauth2", "v2")
+    email = oauth.userinfo().get().execute().get("email")
+    # Project list via Cloud Resource Manager.
+    crm = authed_service(creds, "cloudresourcemanager", "v1")
+    projects = crm.projects().list(pageSize=200).execute().get("projects", [])
+    return {
+        "email": email,
+        "projects": [
+            {"projectId": p["projectId"], "name": p.get("name", p["projectId"])}
+            for p in projects
+        ],
+    }
+
+
+@app.post("/api/start")
+async def start(request: Request):
+    _, session = _require_session(request)
+    body = await request.json()
+    project_id = (body.get("project_id") or "").strip()
+    if not project_id:
+        raise HTTPException(status_code=400, detail="project_id is required")
+    job_id = secrets.token_urlsafe(16)
+    job = {"status": "running", "progress": ["Job started."],
+           "zip_path": None, "json_paths": [], "error": None,
+           "project_id": project_id}
+    JOBS[job_id] = job
+
+    creds = dict(session["credentials"])  # snapshot; tokens refresh inside the client
+
+    def on_progress(msg: str):
+        job["progress"].append(msg)
+
+    async def _run():
+        try:
+            zip_path = await asyncio.to_thread(
+                run_extraction, creds, project_id, TMP_DIR, on_progress)
+            job["zip_path"] = str(zip_path)
+            job["json_paths"] = [str(zip_path.parent / f"sa-{i}.json") for i in (1, 2, 3)]
+            job["status"] = "done"
+            _schedule_cleanup(job_id)
+        except (JobFailed, Exception) as e:
+            job["status"] = "failed"
+            job["error"] = str(e)
+
+    asyncio.create_task(_run())
+    return {"job_id": job_id}
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {
+        "status": job["status"],
+        "progress": job["progress"],
+        "error": job["error"],
+        "download_ready": job["status"] == "done" and job["zip_path"] is not None,
+    }
+
+
+@app.get("/api/download/{job_id}")
+def download(job_id: str):
+    job = JOBS.get(job_id)
+    if not job or job["status"] != "done" or not job["zip_path"]:
+        raise HTTPException(status_code=404, detail="Download not available")
+    path = Path(job["zip_path"])
+    if not path.exists():
+        raise HTTPException(status_code=410, detail="Download expired — files were deleted")
+    # One-time download: delete the zip + JSONs once the response is sent.
+    return FileResponse(path, filename="gemini-keys.zip",
+                        media_type="application/zip",
+                        background=BackgroundTask(_delete_job_files, job_id))

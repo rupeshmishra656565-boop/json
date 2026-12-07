@@ -1,0 +1,177 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import ProgressTracker from "@/components/ProgressTracker";
+import {
+  downloadUrl,
+  fetchJob,
+  fetchMe,
+  logoutUrl,
+  startJob,
+  type JobResponse,
+  type MeResponse,
+} from "@/lib/api";
+
+export default function DashboardPage() {
+  const router = useRouter();
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState("");
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [job, setJob] = useState<JobResponse | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    fetchMe()
+      .then((data) => {
+        if (!data) {
+          router.replace("/");
+          return;
+        }
+        setMe(data);
+        if (data.projects.length > 0) setProjectId(data.projects[0].projectId);
+        setLoading(false);
+      })
+      .catch((e: Error) => {
+        setLoadError(e.message);
+        setLoading(false);
+      });
+  }, [router]);
+
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopPolling, [stopPolling]);
+
+  const poll = useCallback(
+    async (id: string) => {
+      try {
+        const status = await fetchJob(id);
+        setJob(status);
+        if (status.status !== "running") stopPolling();
+      } catch (e) {
+        // Keep polling through transient errors; the next tick retries.
+        console.error("Job poll failed:", e);
+      }
+    },
+    [stopPolling]
+  );
+
+  async function onStart() {
+    if (!projectId) return;
+    setStarting(true);
+    setStartError(null);
+    setJob(null);
+    setJobId(null);
+    try {
+      const id = await startJob(projectId);
+      setJobId(id);
+      setJob({ status: "running", progress: ["Job started."], error: null, download_ready: false });
+      pollRef.current = setInterval(() => poll(id), 2000);
+      await poll(id);
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : "Could not start extraction.");
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="card">
+        <p>Loading your account…</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="card">
+        <p className="alert alert-error" role="alert">
+          Could not load your account: {loadError} — is the backend running?
+        </p>
+        <a className="button secondary" href="/">
+          Back to login
+        </a>
+      </div>
+    );
+  }
+
+  const running = job?.status === "running";
+  const done = job?.status === "done" && job.download_ready && jobId;
+
+  return (
+    <>
+      <div className="card">
+        <div className="topbar">
+          <p>
+            Signed in as <strong>{me?.email}</strong>
+          </p>
+          <a href={logoutUrl()}>Sign out</a>
+        </div>
+
+        <label htmlFor="project">Google Cloud project</label>
+        <select
+          id="project"
+          value={projectId}
+          onChange={(e) => setProjectId(e.target.value)}
+          disabled={running}
+        >
+          {(me?.projects ?? []).map((p) => (
+            <option key={p.projectId} value={p.projectId}>
+              {p.name} ({p.projectId})
+            </option>
+          ))}
+          {me?.projects.length === 0 && (
+            <option value="">No projects found — create one in Google Cloud first</option>
+          )}
+        </select>
+
+        <button onClick={onStart} disabled={!projectId || running || starting}>
+          {running ? "Extraction running…" : starting ? "Starting…" : "Start extraction"}
+        </button>
+        {startError && (
+          <p className="alert alert-error" role="alert">
+            {startError}
+          </p>
+        )}
+        <p className="muted">
+          Creates 3 service accounts (random names), adds 3 roles to each, and
+          creates one JSON key per account. Made for your $300 free-trial
+          project — no paid upgrade needed.
+        </p>
+      </div>
+
+      {job && (
+        <div className="card">
+          <h2>Progress</h2>
+          <ProgressTracker job={job} />
+        </div>
+      )}
+
+      {done && (
+        <div className="card">
+          <p className="alert alert-success" role="alert">
+            <strong>Done.</strong> Your zip with sa-1.json, sa-2.json and
+            sa-3.json is ready. This is a one-time download — the files are
+            deleted from the server after you download them.
+          </p>
+          <a className="button" href={downloadUrl(jobId)}>
+            Download gemini-keys.zip
+          </a>
+          <a className="button secondary" href={`/download?job=${jobId}`}>
+            Open download page
+          </a>
+        </div>
+      )}
+    </>
+  );
+}
