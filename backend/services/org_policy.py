@@ -65,6 +65,96 @@ def _policy_body(project_id: str) -> dict:
     }
 
 
+POLICY_ADMIN_ROLE = "roles/orgpolicy.policyAdmin"
+
+
+def _get_user_email(credentials) -> str | None:
+    """Signed-in user's email, via the OAuth2 userinfo endpoint."""
+    try:
+        oauth = authed_service(credentials, "oauth2", "v2")
+        return oauth.userinfo().get().execute().get("email")
+    except Exception:
+        return None
+
+
+def _grant_role(policy: dict, role: str, member: str) -> bool:
+    """Add member to a role binding in an IAM policy dict. True if changed."""
+    bindings = policy.setdefault("bindings", [])
+    binding = next((b for b in bindings if b.get("role") == role), None)
+    if binding is None:
+        bindings.append({"role": role, "members": [member]})
+        return True
+    if member not in binding.get("members", []):
+        binding.setdefault("members", []).append(member)
+        return True
+    return False
+
+
+def ensure_org_policy_access(credentials, project_id: str) -> dict:
+    """Auto "Fix Access / Grant Access" — what the console does when you
+    click Manage Policy on the ON policy, then Fix Access / Grant Access.
+
+    The blocking policy usually lives on the *organisation* (the second
+    policy in the console list, the one that is On), not on the project.
+    Setting it needs roles/orgpolicy.policyAdmin. This grants that role
+    to the signed-in user, first on the project, then on its parent
+    organisation (if any), so the org-policy step that follows can
+    override the parent policy and turn the constraint Off.
+
+    Returns {"granted_project": bool, "granted_org": bool,
+             "org_id": str|None, "email": str|None, "error": str|None}.
+    A 403 here means the signed-in user cannot grant roles either —
+    then the job continues and the org-policy step will report
+    skipped-no-permission, and the user must do Fix Access by hand.
+    """
+    result: dict = {
+        "granted_project": False, "granted_org": False,
+        "org_id": None, "email": None, "error": None,
+    }
+    email = _get_user_email(credentials)
+    if not email:
+        result["error"] = "could not determine signed-in email"
+        return result
+    result["email"] = email
+    member = f"user:{email}"
+    crm = authed_service(credentials, "cloudresourcemanager", "v1")
+
+    # 1. Grant on the project itself (CRM projects get/setIamPolicy:
+    #    resource is just the project ID).
+    try:
+        policy = crm.projects().getIamPolicy(
+            resource=project_id, body={}).execute()
+        if _grant_role(policy, POLICY_ADMIN_ROLE, member):
+            crm.projects().setIamPolicy(
+                resource=project_id, body={"policy": policy}).execute()
+            result["granted_project"] = True
+    except Exception as e:
+        result["error"] = f"project grant failed: {e}"
+
+    # 2. Find the parent organisation and grant there too.
+    #    CRM organisations get/setIamPolicy: resource is the full name
+    #    "organizations/<id>" (path v1/{+resource}:getIamPolicy).
+    try:
+        project = crm.projects().get(projectId=project_id).execute()
+        parent = project.get("parent") or {}
+        if parent.get("type") == "organization" and parent.get("id"):
+            org_id = parent["id"]
+            result["org_id"] = org_id
+            org_resource = f"organizations/{org_id}"
+            policy = crm.organizations().getIamPolicy(
+                resource=org_resource, body={}).execute()
+            if _grant_role(policy, POLICY_ADMIN_ROLE, member):
+                crm.organizations().setIamPolicy(
+                    resource=org_resource, body={"policy": policy}).execute()
+                result["granted_org"] = True
+    except Exception as e:
+        # Keep any project grant; org grant failing is not fatal —
+        # the policy step below will try anyway and report clearly.
+        if not result["error"]:
+            result["error"] = f"org grant failed: {e}"
+    return result
+
+
 def disable_key_creation_policy(credentials, project_id: str) -> str:
     """Returns 'updated' | 'created' | 'skipped-no-org' | 'skipped-no-permission'."""
     org = authed_service(credentials, "orgpolicy", "v2")

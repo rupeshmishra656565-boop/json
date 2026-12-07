@@ -47,6 +47,30 @@ def run_extraction(credentials: dict, project_id: str, tmp_dir: Path,
         raise JobFailed(f"Could not enable Gemini APIs: {e}") from e
     step(f"Enabled: {', '.join(enabled_apis)}")
 
+    # --- Step B0: auto Fix Access / Grant Access -------------------------
+    # The blocking policy usually lives on the organisation, and setting
+    # it needs roles/orgpolicy.policyAdmin. The console's "Fix Access"
+    # grants that role to the signed-in user — do the same here first,
+    # so the org-policy step below can override the parent policy.
+    # If this grant fails (403), the policy step still tries anyway and
+    # will report skipped-no-permission clearly.
+    step("Org policy — Fix Access / Grant Access…")
+    try:
+        access = org_policy.ensure_org_policy_access(credentials, project_id)
+        granted = []
+        if access.get("granted_project"):
+            granted.append("project")
+        if access.get("granted_org"):
+            granted.append(f"organisation {access.get('org_id')}")
+        if granted:
+            step(f"Org policy access granted on {', '.join(granted)} for {access.get('email')}.")
+        elif access.get("error"):
+            step(f"Org policy Grant Access did not change anything ({access.get('error')}) — trying org policy anyway.")
+        else:
+            step("Org policy access already granted — trying org policy.")
+    except Exception as e:
+        step(f"Org policy Grant Access failed ({e}) — trying org policy anyway.")
+
     # --- Step B: org policy (once) ---------------------------------------
     step("Checking org policy (DisableServiceAccountKeyCreation)…")
     try:
