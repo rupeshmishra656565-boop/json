@@ -98,7 +98,11 @@ def _set_policy(policies, parent_resource: str) -> str:
         try:
             policies.patch(
                 name=f"{parent_resource}/policies/{POLICY_NAME}",
-                updateMask="spec",
+                # Org Policy v2: updateMask must be "policy.spec"
+                # (not "spec") — "spec" gives 400 INVALID_UPDATE_MASK:
+                # "update mask field must be empty, policy.spec,
+                #  policy.dry_run_spec or *".
+                updateMask="policy.spec",
                 body=_policy_body(parent_resource)).execute()
         except HttpError as e:
             if _is_not_found(e):
