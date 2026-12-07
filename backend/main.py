@@ -31,7 +31,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from itsdangerous import BadSignature, URLSafeSerializer
 from starlette.background import BackgroundTask
 
@@ -208,6 +208,14 @@ def _schedule_cleanup(job_id: str, delay: int = DOWNLOAD_TTL):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.head("/health")
+def health_head():
+    # UptimeRobot's HTTP(S) monitor checks with HEAD by default.
+    # A GET-only route returns 405 to HEAD, which UptimeRobot
+    # reports as "405 Method Not Allowed" — so allow HEAD too.
+    return Response(status_code=200)
 
 
 # ---------------------------------------------------------------- frontend
