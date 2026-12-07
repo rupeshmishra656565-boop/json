@@ -52,10 +52,13 @@ def _is_not_found(e: HttpError) -> bool:
     return "POLICY_NOT_FOUND" in text or "POLICY_NOT_FOUND" in str(e)
 
 
-def _policy_body(project_id: str) -> dict:
+def _policy_body(parent_resource: str) -> dict:
     # A boolean policy with enforced=False = "Off" in the console.
+    # inheritFromParent=False is "Override parent's policy" in the
+    # console — the policy shows as Override, not "Inherit parent's
+    # policy", with rule Enforcement: Off.
     return {
-        "name": f"projects/{project_id}/policies/{POLICY_NAME}",
+        "name": f"{parent_resource}/policies/{POLICY_NAME}",
         "spec": {
             # Boolean policy: enforce=False is "Off" in the console.
             # (Must be a JSON boolean, not the string "false".)
@@ -63,6 +66,51 @@ def _policy_body(project_id: str) -> dict:
             "inheritFromParent": False,
         },
     }
+
+
+def _get_org_id(credentials, project_id: str) -> str | None:
+    """Parent organisation ID for a project, or None if there is none."""
+    try:
+        crm = authed_service(credentials, "cloudresourcemanager", "v1")
+        project = crm.projects().get(projectId=project_id).execute()
+        parent = project.get("parent") or {}
+        if parent.get("type") == "organization" and parent.get("id"):
+            return parent["id"]
+    except Exception:
+        pass
+    return None
+
+
+def _set_policy(policies, parent_resource: str) -> str:
+    """GET then PATCH (if it exists) or CREATE (if 404) one policy.
+    Returns 'updated' | 'created'. Raises HttpError on other errors."""
+    try:
+        existing = policies.get(
+            name=f"{parent_resource}/policies/{POLICY_NAME}").execute()
+    except HttpError as e:
+        if _is_not_found(e):
+            existing = None
+        elif _status(e) in (403, 400):
+            return "skipped-no-org"
+        else:
+            raise
+    if existing:
+        try:
+            policies.patch(
+                name=f"{parent_resource}/policies/{POLICY_NAME}",
+                updateMask="spec",
+                body=_policy_body(parent_resource)).execute()
+        except HttpError as e:
+            if _is_not_found(e):
+                policies.create(
+                    parent=parent_resource,
+                    body=_policy_body(parent_resource)).execute()
+                return "created"
+            raise
+        return "updated"
+    policies.create(
+        parent=parent_resource, body=_policy_body(parent_resource)).execute()
+    return "created"
 
 
 POLICY_ADMIN_ROLE = "roles/orgpolicy.policyAdmin"
@@ -156,42 +204,40 @@ def ensure_org_policy_access(credentials, project_id: str) -> dict:
 
 
 def disable_key_creation_policy(credentials, project_id: str) -> str:
-    """Returns 'updated' | 'created' | 'skipped-no-org' | 'skipped-no-permission'."""
+    """Set DisableServiceAccountKeyCreation to Off (Override parent's
+    policy, Enforcement: Off) on BOTH levels, so the console shows
+    Override — not "Inherit parent's policy" — in both places:
+      1. the project:  projects/<id>/policies/iam.disableServiceAccountKeyCreation
+      2. the organisation (if any): organizations/<org>/policies/...
+    Returns 'updated' | 'created' | 'skipped-no-org' | 'skipped-no-permission'.
+    The organisation step is best-effort: if it fails with 403 the
+    project policy alone is usually enough for key creation, so the
+    project result is returned instead of failing the job."""
     org = authed_service(credentials, "orgpolicy", "v2")
-    parent = f"projects/{project_id}"
+    project_parent = f"projects/{project_id}"
     try:
-        existing = org.projects().policies().get(
-            name=f"{parent}/policies/{POLICY_NAME}").execute()
-    except HttpError as e:
-        if _is_not_found(e):
-            existing = None
-        elif _status(e) in (403, 400):
-            # No org attached, or no policyAdmin on the org — nothing to fix.
-            return "skipped-no-org"
-        else:
-            # NOTE: the bare `raise` must be under `else:` — a bare
-            # `raise` after the if/elif runs even when 404 was handled
-            # above, which made every missing-policy GET fail the job.
-            raise
-    try:
-        if existing:
-            try:
-                org.projects().policies().patch(
-                    name=f"{parent}/policies/{POLICY_NAME}",
-                    updateMask="spec",
-                    body=_policy_body(project_id)).execute()
-            except HttpError as e:
-                if _is_not_found(e):
-                    # Policy vanished between GET and PATCH — create it.
-                    org.projects().policies().create(
-                        parent=parent, body=_policy_body(project_id)).execute()
-                    return "created"
-                raise
-            return "updated"
-        org.projects().policies().create(
-            parent=parent, body=_policy_body(project_id)).execute()
-        return "created"
+        project_result = _set_policy(
+            org.projects().policies(), project_parent)
     except HttpError as e:
         if _status(e) == 403:
-            return "skipped-no-permission"
-        raise
+            project_result = "skipped-no-permission"
+        else:
+            raise
+
+    org_id = _get_org_id(credentials, project_id)
+    org_result = None
+    if org_id:
+        try:
+            org_result = _set_policy(
+                org.organizations().policies(), f"organizations/{org_id}")
+        except HttpError as e:
+            if _status(e) != 403:
+                raise
+            # Org-level 403: project policy may still be enough.
+            org_result = None
+
+    if project_result in ("updated", "created"):
+        return project_result
+    if org_result in ("updated", "created"):
+        return org_result
+    return project_result
