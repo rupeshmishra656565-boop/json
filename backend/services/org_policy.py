@@ -20,7 +20,12 @@ from googleapiclient.errors import HttpError
 from .helpers import authed_service
 
 CONSTRAINT = "iam.disableServiceAccountKeyCreation"
-POLICY_NAME = "constraints/iam.disableServiceAccountKeyCreation"
+# Org Policy v2 policy name is projects/{project}/policies/{constraint}
+# — exactly ONE segment after "policies/". The old value
+# "constraints/iam.disableServiceAccountKeyCreation" made the name
+# ".../policies/constraints/iam.disableServiceAccountKeyCreation", which
+# the API rejects: does not match "^projects/[^/]+/policies/[^/]+$".
+POLICY_NAME = CONSTRAINT
 
 
 def _policy_body(project_id: str) -> dict:
