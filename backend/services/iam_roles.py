@@ -1,6 +1,14 @@
 """Step E — add the 3 roles to a service account.
 
-IAM projects.setIamPolicy (get -> modify bindings -> set, keeping the etag).
+Cloud Resource Manager projects.setIamPolicy
+(get -> modify bindings -> set, keeping the etag).
+
+NOTE: getIamPolicy / setIamPolicy for a *project* live on the
+Cloud Resource Manager API ("cloudresourcemanager", "v1"), NOT on the
+IAM API ("iam", "v1"). The IAM API has serviceAccounts() but no
+projects().getIamPolicy() — calling it there raises:
+  'Resource' object has no attribute 'getIamPolicy'
+
 Roles, exactly as in the brief:
 - Agent Platform Administrator  -> roles/aiplatform.admin
 - Service Usage Consumer       -> roles/serviceusage.serviceUsageConsumer
@@ -18,9 +26,9 @@ ROLES = [
 def add_roles(credentials, project_id: str, sa_email: str,
               roles: list[str] | None = None) -> None:
     roles = roles or ROLES
-    iam = authed_service(credentials, "iam", "v1")
+    crm = authed_service(credentials, "cloudresourcemanager", "v1")
     resource = f"projects/{project_id}"
-    policy = iam.projects().getIamPolicy(resource=resource, body={}).execute()
+    policy = crm.projects().getIamPolicy(resource=resource, body={}).execute()
     bindings = policy.get("bindings", [])
     member = f"serviceAccount:{sa_email}"
     for role in roles:
@@ -30,5 +38,5 @@ def add_roles(credentials, project_id: str, sa_email: str,
         elif member not in binding.get("members", []):
             binding["members"].append(member)
     policy["bindings"] = bindings
-    iam.projects().setIamPolicy(
+    crm.projects().setIamPolicy(
         resource=resource, body={"policy": policy}).execute()

@@ -7,10 +7,14 @@ import time
 
 from .helpers import authed_service
 
-# The two APIs the Gemini keys are used with.
+# The two APIs the Gemini keys are used with, plus the APIs the
+# extraction itself needs: Cloud Resource Manager (for get/setIamPolicy
+# when adding roles) and IAM (for creating service accounts / keys).
 APIS = [
     "aiplatform.googleapis.com",          # Vertex AI / Agent Platform
     "generativelanguage.googleapis.com",  # Gemini API
+    "cloudresourcemanager.googleapis.com",  # project IAM policy (roles)
+    "iam.googleapis.com",                 # service accounts + keys
 ]
 
 
