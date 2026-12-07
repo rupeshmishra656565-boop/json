@@ -107,15 +107,20 @@ export default function DashboardPage() {
 
   const running = job?.status === "running";
   const done = job?.status === "done" && job.download_ready && jobId;
+  const initial = (me?.email || "?").trim().charAt(0).toUpperCase();
 
   return (
     <>
       <div className="card">
         <div className="topbar">
-          <p>
-            Signed in as <strong>{me?.email}</strong>
-          </p>
-          <a href={logoutUrl()}>Sign out</a>
+          <div className="user-chip">
+            <span className="avatar" aria-hidden="true">{initial}</span>
+            <span className="who">
+              <strong>{me?.email}</strong>
+              <span>Signed in · {(me?.projects ?? []).length} project{(me?.projects ?? []).length === 1 ? "" : "s"} found</span>
+            </span>
+          </div>
+          <a className="link-quiet" href={logoutUrl()}>Sign out</a>
         </div>
 
         <label htmlFor="project">Google Cloud project</label>
@@ -135,8 +140,8 @@ export default function DashboardPage() {
           )}
         </select>
 
-        <button onClick={onStart} disabled={!projectId || running || starting}>
-          {running ? "Extraction running…" : starting ? "Starting…" : "Start extraction"}
+        <button className="button-block" onClick={onStart} disabled={!projectId || running || starting}>
+          {running ? "Extraction running…" : starting ? "Starting…" : "Start extraction →"}
         </button>
         {startError && (
           <p className="alert alert-error" role="alert">

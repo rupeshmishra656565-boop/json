@@ -23,7 +23,6 @@ type StepState = "done" | "active" | "pending";
 function deriveStates(job: JobResponse | null): StepState[] {
   if (!job) return STEPS.map(() => "pending");
   const log = job.progress.map((p) => p.toLowerCase());
-  // First log line index where each step appears (-1 = not started).
   const firstSeen = STEPS.map((s) =>
     log.findIndex((line) => s.match.some((m) => line.includes(m)))
   );
@@ -40,16 +39,26 @@ function deriveStates(job: JobResponse | null): StepState[] {
 export default function ProgressTracker({ job }: { job: JobResponse | null }) {
   const states = useMemo(() => deriveStates(job), [job]);
   const status: JobStatusValue | null = job?.status ?? null;
+  const doneCount = states.filter((s) => s === "done").length;
+  const pct = Math.round((doneCount / STEPS.length) * 100);
 
   return (
     <div>
+      <div className="progress-bar" aria-hidden="true">
+        <div className="progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="progress-meta">
+        <span>{status === "done" ? "All done" : status === "failed" ? "Failed" : `${doneCount} of ${STEPS.length} steps done`}</span>
+        <span>{pct}%</span>
+      </div>
+
       <ol className="steps">
         {STEPS.map((step, i) => {
           const state = states[i];
           return (
             <li key={step.id} className={`step step-${state}`}>
-              <span className="step-icon" aria-hidden="true">
-                {state === "done" ? "✓" : state === "active" ? "●" : "○"}
+              <span className="step-dot" aria-hidden="true">
+                {state === "done" ? "✓" : state === "active" ? <span className="spinner" /> : i + 1}
               </span>
               <span className="step-body">
                 <span className="step-label">{step.label}</span>
