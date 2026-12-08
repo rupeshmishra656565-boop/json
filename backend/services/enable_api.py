@@ -4,7 +4,6 @@ Service Usage API: services.enable, then poll services.get until the
 state is ENABLED. This is the "Create Gemini API -> Enable API" step.
 """
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from .helpers import authed_service
 
@@ -39,10 +38,8 @@ def enable_api(credentials, project_id: str, service: str,
 
 
 def enable_gemini_apis(credentials, project_id: str) -> list[str]:
-    # Speed: enable the 4 APIs in parallel — they are independent.
-    # Sequential enable + poll was ~4x the time of one API.
-    with ThreadPoolExecutor(max_workers=len(APIS)) as pool:
-        futures = [pool.submit(enable_api, credentials, project_id, s) for s in APIS]
-        for f in futures:
-            f.result()
-    return list(APIS)
+    enabled = []
+    for service in APIS:
+        enable_api(credentials, project_id, service)
+        enabled.append(service)
+    return enabled

@@ -99,7 +99,7 @@ export default function DashboardPage() {
       const id = await startJob(projectId);
       setJobId(id);
       setJob({ status: "running", progress: ["Job started."], error: null, download_ready: false });
-      pollRef.current = setInterval(() => poll(id), 1000);
+      pollRef.current = setInterval(() => poll(id), 2000);
       await poll(id);
     } catch (e) {
       setStartError(e instanceof Error ? e.message : "Could not start extraction.");

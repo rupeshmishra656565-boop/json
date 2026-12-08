@@ -15,7 +15,6 @@ frontend can show a live tracker. Google API calls are synchronous, so
 the runner is executed in a thread (asyncio.to_thread from main.py).
 """
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from services import enable_api, iam_roles, key_creator, org_policy, service_account
@@ -85,21 +84,10 @@ def run_extraction(credentials: dict, project_id: str, tmp_dir: Path,
         "skipped-no-permission": "No org-policy permission — step skipped; key creation may still be blocked.",
     }[result])
 
-    # --- Steps C+D+E: 3 service accounts, in parallel where safe ---------
-    # Speed: the old code did SA-1 fully, then SA-2, then SA-3 — every
-    # Google propagation wait (roles: up to 10s, keys: up to 60s) was
-    # paid 3 times in a row, so a run took 1-2 minutes.
-    # Now, in 3 phases:
-    #   1. Create all 3 service accounts in parallel (independent).
-    #   2. Add roles one-by-one — MUST stay sequential: setIamPolicy
-    #      uses an etag, and two parallel get/set cycles conflict and
-    #      fail. By now all 3 accounts have been propagating in
-    #      parallel, so the wait is usually already over.
-    #   3. Create all 3 JSON keys in parallel (independent per account;
-    #      if the org policy is still propagating, all 3 wait together
-    #      instead of one after another).
-    # Results are collected in order, so sa-1/2/3 stay in order.
-    def _create_one(i: int) -> str:
+    # --- Steps C+D+E: 3 service accounts ---------------------------------
+    json_paths: list[Path] = []
+    for i in range(1, TOTAL_STEPS + 1):
+        step(f"Creating service account {i} of {TOTAL_STEPS}…")
         sa_email = None
         for _attempt in range(5):  # random name collision -> retry with a new name
             account_id, display_name = random_sa_name()
@@ -111,34 +99,19 @@ def run_extraction(credentials: dict, project_id: str, tmp_dir: Path,
                 continue
         if sa_email is None:
             raise JobFailed(f"Could not create service account {i} (name collisions)")
-        return sa_email
-
-    step(f"Creating {TOTAL_STEPS} service accounts in parallel…")
-    with ThreadPoolExecutor(max_workers=TOTAL_STEPS) as pool:
-        sa_emails = list(pool.map(_create_one, range(1, TOTAL_STEPS + 1)))
-    for i, sa_email in enumerate(sa_emails, start=1):
         step(f"Service account {i} created: {sa_email}")
 
-    for i, sa_email in enumerate(sa_emails, start=1):
         step(f"Adding 3 roles to service account {i}…")
         try:
             iam_roles.add_roles(credentials, project_id, sa_email)
         except Exception as e:
             raise JobFailed(f"Could not add roles to {sa_email}: {e}") from e
 
-    step("Creating 3 JSON keys in parallel… (may wait while the org policy propagates)")
-
-    def _create_key(i_sa: tuple[int, str]) -> tuple[int, dict]:
-        i, sa_email = i_sa
+        step(f"Creating JSON key {i} of {TOTAL_STEPS}… (may wait while the org policy propagates)")
         try:
-            return i, key_creator.create_key_with_retry(credentials, sa_email)
+            key_data = key_creator.create_key_with_retry(credentials, sa_email)
         except Exception as e:
             raise JobFailed(f"Could not create key for {sa_email}: {e}") from e
-
-    with ThreadPoolExecutor(max_workers=TOTAL_STEPS) as pool:
-        key_results = list(pool.map(_create_key, list(enumerate(sa_emails, start=1))))
-    json_paths: list[Path] = []
-    for i, key_data in sorted(key_results):
         json_paths.append(save_json(key_data, job_dir / f"sa-{i}.json"))
         step(f"Key {i} saved.")
 
