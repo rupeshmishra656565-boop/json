@@ -29,7 +29,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               JSON Extractor
               <small>Google Cloud · Gemini keys</small>
             </span>
-            <span className="hydra-badge" title="Built by Hydra Crypto">✦ by Hydra Crypto</span>
+            <span className="hydra-badge" title="Built by Hydra Crypto">by Hydra Crypto</span>
             <span className="header-spacer" />
             <span className="header-pill">3 keys · One zip</span>
           </div>
