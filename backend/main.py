@@ -385,6 +385,19 @@ def admin_logout():
     return out
 
 
+@app.post("/api/admin-extract/grant")
+def admin_extract_grant():
+    # /admin-extract is direct access by design: no admin login, no
+    # access key on that page. Opening the link grants 1 hour of access.
+    # Anyone with the link can use it — with their OWN Google account
+    # for extraction. Keep the link private; it is the only protection.
+    from fastapi.responses import JSONResponse
+    out = JSONResponse({"ok": True})
+    out.set_cookie("access", signer.dumps("access:admin-extract"),
+                   max_age=ACCESS_SESSION_TTL_SECONDS, **_cookie_kwargs())
+    return out
+
+
 @app.post("/api/admin/keys")
 def admin_create_key(request: Request):
     _require_admin(request)

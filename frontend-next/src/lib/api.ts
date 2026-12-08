@@ -103,11 +103,35 @@ export interface AdminKey {
   expired: boolean;
 }
 
-export async function generateAdminKey(secret: string): Promise<AdminKey> {
-  const res = await apiFetch("/api/admin/keys", {
+export async function grantAdminExtractAccess(): Promise<void> {
+  const res = await apiFetch("/api/admin-extract/grant", { method: "POST" });
+  if (!res.ok) throw new Error(`Could not open admin extraction (${res.status})`);
+}
+
+export async function adminLogin(username: string, password: string): Promise<void> {
+  const res = await apiFetch("/api/admin/login", {
     method: "POST",
-    headers: { "X-Admin-Secret": secret },
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
   });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Wrong username or password (${res.status})`);
+  }
+}
+
+export async function fetchAdminStatus(): Promise<boolean> {
+  const res = await apiFetch("/api/admin/status");
+  if (!res.ok) return false;
+  return ((await res.json()) as { logged_in: boolean }).logged_in;
+}
+
+export async function adminLogout(): Promise<void> {
+  await apiFetch("/api/admin/logout", { method: "POST" });
+}
+
+export async function generateAdminKey(): Promise<AdminKey> {
+  const res = await apiFetch("/api/admin/keys", { method: "POST" });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
     throw new Error(body?.detail || `Could not generate key (${res.status})`);
@@ -116,10 +140,8 @@ export async function generateAdminKey(secret: string): Promise<AdminKey> {
   return { code: data.code, used: false, expires_in_seconds: data.expires_in_seconds, expired: false };
 }
 
-export async function listAdminKeys(secret: string): Promise<AdminKey[]> {
-  const res = await apiFetch("/api/admin/keys", {
-    headers: { "X-Admin-Secret": secret },
-  });
+export async function listAdminKeys(): Promise<AdminKey[]> {
+  const res = await apiFetch("/api/admin/keys");
   if (!res.ok) {
     const body = await res.json().catch(() => null);
     throw new Error(body?.detail || `Could not list keys (${res.status})`);
@@ -127,10 +149,9 @@ export async function listAdminKeys(secret: string): Promise<AdminKey[]> {
   return ((await res.json()) as { keys: AdminKey[] }).keys;
 }
 
-export async function revokeAdminKey(secret: string, code: string): Promise<void> {
+export async function revokeAdminKey(code: string): Promise<void> {
   const res = await apiFetch(`/api/admin/keys/${encodeURIComponent(code)}/revoke`, {
     method: "POST",
-    headers: { "X-Admin-Secret": secret },
   });
   if (!res.ok) throw new Error(`Could not revoke key (${res.status})`);
 }
