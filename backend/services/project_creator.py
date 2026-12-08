@@ -62,7 +62,7 @@ def create_project(credentials, name: str = "") -> dict:
             proj = crm.projects().get(projectId=existing[0]["projectId"]).execute()
             p = proj.get("parent") or {}
             if p.get("type") == "organization" and p.get("id"):
-                parent = {"type": "organization", "resourceId": p["id"]}
+                parent = {"type": "organization", "id": p["id"]}
     except Exception:
         parent = None
 
