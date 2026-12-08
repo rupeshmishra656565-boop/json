@@ -41,6 +41,19 @@ export async function fetchMe(): Promise<MeResponse | null> {
   return (await res.json()) as MeResponse;
 }
 
+export async function createProject(name: string): Promise<{ projectId: string; name: string; billing_linked: boolean }> {
+  const res = await apiFetch("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Could not create project (${res.status})`);
+  }
+  return (await res.json()) as { projectId: string; name: string; billing_linked: boolean };
+}
+
 export async function startJob(projectId: string): Promise<string> {
   const res = await apiFetch("/api/start", {
     method: "POST",

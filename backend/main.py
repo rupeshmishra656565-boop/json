@@ -44,6 +44,7 @@ from starlette.background import BackgroundTask
 from auth.google_oauth import SESSIONS, build_auth_url, exchange_code, new_session_id
 from jobs.job_runner import JobFailed, run_extraction
 from services.helpers import authed_service
+from services.project_creator import create_project
 
 load_dotenv()
 
@@ -419,6 +420,20 @@ def me(request: Request):
             for p in projects
         ],
     }
+
+
+@app.post("/api/projects")
+async def create_project_endpoint(request: Request):
+    _require_access(request)
+    _, session = _require_session(request)
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    try:
+        result = await asyncio.to_thread(
+            create_project, dict(session["credentials"]), name)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return result
 
 
 @app.post("/api/start")

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ProgressTracker from "@/components/ProgressTracker";
 import {
+  createProject,
   downloadUrl,
   fetchJob,
   fetchMe,
@@ -19,6 +20,10 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [projectId, setProjectId] = useState("");
+  const [newProjectName, setNewProjectName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [createSuccess, setCreateSuccess] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [job, setJob] = useState<JobResponse | null>(null);
   const [starting, setStarting] = useState(false);
@@ -64,6 +69,25 @@ export default function DashboardPage() {
     },
     [stopPolling]
   );
+
+  async function onCreateProject() {
+    setCreating(true);
+    setCreateError(null);
+    setCreateSuccess(null);
+    try {
+      const created = await createProject(newProjectName.trim());
+      setMe((prev) =>
+        prev ? { ...prev, projects: [...prev.projects, { projectId: created.projectId, name: created.name }] } : prev
+      );
+      setProjectId(created.projectId);
+      setNewProjectName("");
+      setCreateSuccess(`Created ${created.projectId}${created.billing_linked ? "" : " — link billing in Google Cloud Console if extraction asks for it"}`);
+    } catch (e) {
+      setCreateError(e instanceof Error ? e.message : "Could not create project.");
+    } finally {
+      setCreating(false);
+    }
+  }
 
   async function onStart() {
     if (!projectId) return;
@@ -143,6 +167,22 @@ export default function DashboardPage() {
         <button className="button-block" onClick={onStart} disabled={!projectId || running || starting}>
           {running ? "Extraction running…" : starting ? "Starting…" : "Start extraction →"}
         </button>
+        <div className="divider"><span>or create a new project</span></div>
+        <label htmlFor="new-project">New project name</label>
+        <input
+          id="new-project"
+          value={newProjectName}
+          onChange={(e) => setNewProjectName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") onCreateProject(); }}
+          placeholder="My Gemini project"
+          autoComplete="off"
+          disabled={creating || running}
+        />
+        <button className="button secondary button-block" onClick={onCreateProject} disabled={creating || running}>
+          {creating ? "Creating project…" : "＋ Create new project"}
+        </button>
+        {createSuccess && <p className="alert alert-success" role="alert">{createSuccess}</p>}
+        {createError && <p className="alert alert-error" role="alert">{createError}</p>}
         <a
           className="button secondary"
           href={`https://console.cloud.google.com/welcome?project=${encodeURIComponent(projectId)}`}
