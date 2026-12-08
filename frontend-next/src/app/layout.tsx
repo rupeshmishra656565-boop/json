@@ -37,11 +37,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <main className="container">{children}</main>
         <footer className="container footer">
           <span className="hydra-footer">✦ Built by Hydra Crypto</span>
-          <br />
-          JSON keys are like passwords — they can use your $300 trial credit.
-          Store the zip safely and never share it or commit it to git.
-          <br />
-          <a href="/privacy">Privacy Policy</a>
+          <span className="footer-dot">·</span>
+          <a href="/privacy">Privacy</a>
+          <span className="footer-dot">·</span>
+          <a href="https://t.me/Hydra_Crypto" target="_blank" rel="noopener noreferrer">Telegram</a>
         </footer>
       </body>
     </html>

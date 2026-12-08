@@ -15,6 +15,14 @@ function GoogleG() {
   );
 }
 
+function TelegramIcon() {
+  return (
+    <svg className="tg-logo" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M21.9 3.3 18.8 18c-.2 1-.8 1.2-1.7.8l-4.6-3.4-2.2 2.1c-.2.2-.4.4-.9.4l.3-4.6L18 6.9c.4-.3-.1-.5-.6-.2L7.2 13.1 2.7 11.7c-1-.3-1-1 .2-1.4l17.6-6.8c.8-.3 1.5.2 1.4 1.8z" />
+    </svg>
+  );
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [checking, setChecking] = useState(true);
@@ -41,7 +49,7 @@ export default function LoginPage() {
   }, [router]);
 
   async function submitKey() {
-    if (!keyInput.trim()) { setKeyError("Enter your access key first."); return; }
+    if (!keyInput.trim()) { setKeyError("Enter your access key."); return; }
     setVerifying(true);
     setKeyError(null);
     try {
@@ -56,92 +64,47 @@ export default function LoginPage() {
   }
 
   return (
-    <>
-      <div className="card hero">
-        <div className="hydra-banner">✦ by Hydra Crypto</div>
-        <span className="eyebrow">Made for $300 free-trial projects</span>
-        <h1>Get 3 Gemini JSON keys<br />in one click.</h1>
-        <p className="lead">
-          Sign in with Google, pick your Google Cloud project, and download a
-          zip with 3 Gemini service-account JSON keys. No browser clicking —
-          the backend calls the official Google Cloud APIs.
-        </p>
-        {!hasAccess ? (
-          <div className="key-gate">
-            <h2>Enter your access key</h2>
-            <p className="muted">
-              This site is locked. Ask the admin for a key — each key works
-              once and expires after 5 minutes.
-            </p>
-            <input
-              className="key-input"
-              value={keyInput}
-              onChange={(e) => setKeyInput(e.target.value.toUpperCase())}
-              onKeyDown={(e) => { if (e.key === "Enter") submitKey(); }}
-              placeholder="HYDRA-XXXX-XXXX"
-              autoComplete="off"
-            />
-            <button className="button button-block" onClick={submitKey} disabled={verifying}>
-              {verifying ? "Checking key…" : "Unlock with key"}
-            </button>
-            {keyError && <p className="alert alert-error" role="alert">{keyError}</p>}
-          </div>
-        ) : (
-          <div className="hero-actions">
-            {checking ? (
-              <p className="muted">Checking if you are already signed in…</p>
-            ) : (
-              <a className="button button-google" href={loginUrl()}>
-                <GoogleG /> Continue with Google
-              </a>
-            )}
-            <span className="muted">No billing check · No paid upgrade</span>
-          </div>
-        )}
-        {error && (
-          <p className="alert alert-error" role="alert">
-            Could not reach the backend: {error} — is the backend running?
-          </p>
-        )}
-        <div className="trust-row">
-          <span className="trust-chip">✓ 3 service accounts</span>
-          <span className="trust-chip">✓ 3 roles each</span>
-          <span className="trust-chip">✓ Auto-deletes after download</span>
+    <div className="card hero hero-premium">
+      <div className="hydra-banner">✦ by Hydra Crypto</div>
+      <h1>Get 3 Gemini JSON keys<br />in one click.</h1>
+      {!hasAccess ? (
+        <div className="key-gate">
+          <label className="key-label" htmlFor="access-key">Access key</label>
+          <input
+            id="access-key"
+            className="key-input"
+            value={keyInput}
+            onChange={(e) => setKeyInput(e.target.value.toUpperCase())}
+            onKeyDown={(e) => { if (e.key === "Enter") submitKey(); }}
+            placeholder="HYDRA-XXXX-XXXX"
+            autoComplete="off"
+          />
+          <button className="button button-primary button-block" onClick={submitKey} disabled={verifying}>
+            {verifying ? "Checking…" : "Unlock"}
+          </button>
+          {keyError && <p className="alert alert-error" role="alert">{keyError}</p>}
         </div>
-      </div>
-
-      <div className="grid-3">
-        <div className="feature">
-          <span className="feature-num">1</span>
-          <h3>Sign in</h3>
-          <p>Use the Google account that owns your project. Nothing to install.</p>
+      ) : (
+        <div className="hero-actions">
+          {checking ? (
+            <p className="muted">Checking…</p>
+          ) : (
+            <a className="button button-google" href={loginUrl()}>
+              <GoogleG /> Continue with Google
+            </a>
+          )}
         </div>
-        <div className="feature">
-          <span className="feature-num">2</span>
-          <h3>Pick a project</h3>
-          <p>We enable the Gemini APIs and fix the key-creation org policy once, automatically.</p>
-        </div>
-        <div className="feature">
-          <span className="feature-num">3</span>
-          <h3>Download the zip</h3>
-          <p>3 service accounts, 3 roles each, one JSON key per account — in one zip.</p>
-        </div>
-      </div>
-
-      <div className="card card-tight">
-        <h2>What you get</h2>
-        <div className="file-row">
-          <span className="file-chip">sa-1.json</span>
-          <span className="file-chip">sa-2.json</span>
-          <span className="file-chip">sa-3.json</span>
-          <span className="file-chip">gemini-keys.zip</span>
-        </div>
-        <p className="muted">
-          Each key has Agent Platform Administrator, Service Usage Consumer and
-          Service Account User. The server copy is deleted after you download
-          it, or after 10 minutes.
-        </p>
-      </div>
-    </>
+      )}
+      {error && <p className="alert alert-error" role="alert">{error}</p>}
+      <div className="divider"><span>or</span></div>
+      <a
+        className="button button-telegram"
+        href="https://t.me/Hydra_Crypto"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <TelegramIcon /> Join our Telegram channel
+      </a>
+    </div>
   );
 }

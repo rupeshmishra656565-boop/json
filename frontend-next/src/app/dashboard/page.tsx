@@ -143,16 +143,20 @@ export default function DashboardPage() {
         <button className="button-block" onClick={onStart} disabled={!projectId || running || starting}>
           {running ? "Extraction running…" : starting ? "Starting…" : "Start extraction →"}
         </button>
+        <a
+          className="button secondary"
+          href={`https://console.cloud.google.com/welcome?project=${encodeURIComponent(projectId)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ display: projectId ? undefined : "none" }}
+        >
+          Upgrade account ↗
+        </a>
         {startError && (
           <p className="alert alert-error" role="alert">
             {startError}
           </p>
         )}
-        <p className="muted">
-          Creates 3 service accounts (random names), adds 3 roles to each, and
-          creates one JSON key per account. Made for your $300 free-trial
-          project — no paid upgrade needed.
-        </p>
       </div>
 
       {job && (

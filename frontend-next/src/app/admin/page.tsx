@@ -17,7 +17,7 @@ export default function AdminPage() {
       setUnlocked(true);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Wrong admin secret.");
+      setError(e instanceof Error ? e.message : "Wrong secret.");
       setUnlocked(false);
     }
   }
@@ -48,44 +48,40 @@ export default function AdminPage() {
 
   return (
     <>
-      <div className="card hero">
-        <div className="hydra-banner">✦ by Hydra Crypto — Admin</div>
+      <div className="card hero hero-premium">
+        <div className="hydra-banner">✦ Hydra Crypto — Admin</div>
         <h1>Access keys</h1>
-        <p className="lead">
-          Generate keys for users. Each key works once and expires after
-          5 minutes. You can generate as many keys as you want.
-        </p>
-        <label htmlFor="admin-secret">Admin secret</label>
-        <input
-          id="admin-secret"
-          type="password"
-          value={secret}
-          onChange={(e) => setSecret(e.target.value)}
-          placeholder="ADMIN_SECRET from Render"
-          autoComplete="off"
-        />
-        {!unlocked ? (
-          <button className="button button-block" onClick={() => refresh(secret)} disabled={!secret}>
-            Unlock admin
-          </button>
-        ) : (
-          <button className="button button-block" onClick={generate} disabled={busy}>
-            {busy ? "Generating…" : "＋ Generate new key (5 min)"}
-          </button>
-        )}
-        {error && <p className="alert alert-error" role="alert">{error}</p>}
-        <p className="muted">
-          Set ADMIN_SECRET in Render &gt; Environment first. Keys are stored
-          in memory — if Render sleeps or restarts, old keys are gone and
-          you must generate new ones.
-        </p>
+        <div className="key-gate">
+          <label className="key-label" htmlFor="admin-secret">Admin secret</label>
+          <input
+            id="admin-secret"
+            type="password"
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            placeholder="••••••••"
+            autoComplete="off"
+          />
+          {!unlocked ? (
+            <button className="button button-primary button-block" onClick={() => refresh(secret)} disabled={!secret}>
+              Unlock admin
+            </button>
+          ) : (
+            <button className="button button-primary button-block" onClick={generate} disabled={busy}>
+              {busy ? "Generating…" : "＋ Generate new key"}
+            </button>
+          )}
+          {error && <p className="alert alert-error" role="alert">{error}</p>}
+        </div>
       </div>
 
       {unlocked && (
         <div className="card card-tight">
-          <h2>Active keys ({keys.length})</h2>
+          <div className="topbar">
+            <h2 style={{ margin: 0 }}>Keys · {keys.length}</h2>
+            <button className="secondary" onClick={() => refresh(secret)}>Refresh</button>
+          </div>
           {keys.length === 0 ? (
-            <p className="muted">No keys yet. Generate one above.</p>
+            <p className="muted">No keys yet.</p>
           ) : (
             <ul className="steps">
               {keys.map((k) => (
@@ -93,7 +89,7 @@ export default function AdminPage() {
                   <div className="step-body">
                     <span className="step-label" style={{ fontFamily: "monospace" }}>{k.code}</span>
                     <span className="step-hint">
-                      {k.used ? "Used" : k.expired ? "Expired" : `Expires in ${Math.floor(k.expires_in_seconds / 60)}m ${k.expires_in_seconds % 60}s`}
+                      {k.used ? "Used" : k.expired ? "Expired" : `${Math.floor(k.expires_in_seconds / 60)}m ${k.expires_in_seconds % 60}s left`}
                     </span>
                   </div>
                   <button className="secondary" onClick={() => copy(k.code)}>
@@ -104,7 +100,6 @@ export default function AdminPage() {
               ))}
             </ul>
           )}
-          <button className="secondary" onClick={() => refresh(secret)}>Refresh list</button>
         </div>
       )}
     </>
