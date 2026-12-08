@@ -176,6 +176,15 @@ OAUTH_STATES: set[str] = set()
 ACCESS_KEY_TTL_SECONDS = 300
 ACCESS_SESSION_TTL_SECONDS = 3600
 ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
+# Master admin account — easy login on /admin with a username + password,
+# instead of pasting the admin secret every time. Set in Render env vars:
+#   ADMIN_USERNAME=admin
+#   ADMIN_PASSWORD=<choose a long password, keep it private>
+# If ADMIN_PASSWORD is not set, the existing ADMIN_SECRET works as the
+# master password (username "admin"). Login lasts 8 hours (cookie).
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+ADMIN_SESSION_TTL_SECONDS = 8 * 3600
 # code -> {"created_at": float, "expires_at": float, "used": bool}
 ACCESS_KEYS: dict[str, dict] = {}
 
@@ -202,18 +211,36 @@ def _access_key_status(code: str) -> dict | None:
     }
 
 
+def _has_admin(request: Request) -> bool:
+    # Master login cookie (set by POST /api/admin/login, 8 hours).
+    cookie = request.cookies.get("admin")
+    if cookie:
+        try:
+            if signer.loads(cookie) == "admin:master":
+                return True
+        except BadSignature:
+            pass
+    # Old way: X-Admin-Secret header, still works for API calls.
+    return bool(ADMIN_SECRET) and request.headers.get("X-Admin-Secret") == ADMIN_SECRET
+
+
 def _require_admin(request: Request) -> None:
-    if not ADMIN_SECRET:
+    if not ADMIN_SECRET and not ADMIN_PASSWORD:
         raise HTTPException(
             status_code=503,
-            detail="Admin access keys are not configured — set ADMIN_SECRET "
-                   "in the hosting dashboard (Render env vars).",
+            detail="Admin login is not configured — set ADMIN_USERNAME and "
+                   "ADMIN_PASSWORD (or ADMIN_SECRET) in the hosting dashboard "
+                   "(Render env vars).",
         )
-    if request.headers.get("X-Admin-Secret") != ADMIN_SECRET:
-        raise HTTPException(status_code=401, detail="Wrong admin secret")
+    if not _has_admin(request):
+        raise HTTPException(status_code=401, detail="Not logged in as admin")
 
 
 def _has_access(request: Request) -> bool:
+    # Master admin is also allowed to extract — admin login unlocks
+    # JSON extraction itself, it is not a separate key-only login.
+    if _has_admin(request):
+        return True
     cookie = request.cookies.get("access")
     if not cookie:
         return False
@@ -320,6 +347,41 @@ async def access_verify(request: Request):
     out = JSONResponse(resp)
     out.set_cookie("access", signer.dumps(f"access:{code}"),
                    max_age=ACCESS_SESSION_TTL_SECONDS, **_cookie_kwargs())
+    return out
+
+
+@app.get("/api/admin/status")
+def admin_status(request: Request):
+    return {"logged_in": _has_admin(request)}
+
+
+@app.post("/api/admin/login")
+async def admin_login(request: Request):
+    body = await request.json()
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    # Master password: ADMIN_PASSWORD if set, else the existing ADMIN_SECRET.
+    master_password = ADMIN_PASSWORD or ADMIN_SECRET
+    if not master_password:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin login is not configured — set ADMIN_USERNAME and "
+                   "ADMIN_PASSWORD in Render env vars.",
+        )
+    if username != ADMIN_USERNAME or not secrets.compare_digest(password, master_password):
+        raise HTTPException(status_code=401, detail="Wrong username or password")
+    from fastapi.responses import JSONResponse
+    out = JSONResponse({"ok": True})
+    out.set_cookie("admin", signer.dumps("admin:master"),
+                   max_age=ADMIN_SESSION_TTL_SECONDS, **_cookie_kwargs())
+    return out
+
+
+@app.post("/api/admin/logout")
+def admin_logout():
+    from fastapi.responses import JSONResponse
+    out = JSONResponse({"ok": True})
+    out.delete_cookie("admin", **_cookie_kwargs())
     return out
 
 
