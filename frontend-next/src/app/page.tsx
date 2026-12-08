@@ -66,7 +66,7 @@ export default function LoginPage() {
   return (
     <div className="card hero hero-premium">
       <div className="hydra-banner">✦ by Hydra Crypto</div>
-      <h1>Get 3 Gemini JSON keys<br />in one click.</h1>
+      <h1>Get 3 <span className="accent-text">Gemini</span> JSON keys<br />in one click.</h1>
       {!hasAccess ? (
         <div className="key-gate">
           <label className="key-label" htmlFor="access-key">Access key</label>
