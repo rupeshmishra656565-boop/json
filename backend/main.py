@@ -477,7 +477,12 @@ def download(job_id: str):
     path = Path(job["zip_path"])
     if not path.exists():
         raise HTTPException(status_code=410, detail="Download expired — files were deleted")
-    # One-time download: delete the zip + JSONs once the response is sent.
+    # Mobile fix: do NOT delete the zip after the first download.
+    # Android / Chrome on mobile often sends 2 requests for one download
+    # (a check request, then the real download, or a resume / retry).
+    # The old one-time delete deleted the zip after request 1, so
+    # request 2 got "404 Not Found" and the download failed.
+    # The zip is now downloadable as many times as needed for 10 minutes
+    # — the cleanup scheduled when the job finished deletes it after that.
     return FileResponse(path, filename="gemini-keys.zip",
-                        media_type="application/zip",
-                        background=BackgroundTask(_delete_job_files, job_id))
+                        media_type="application/zip")
