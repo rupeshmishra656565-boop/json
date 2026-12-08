@@ -40,9 +40,11 @@ def run_extraction(credentials: dict, project_id: str, tmp_dir: Path,
         on_progress(msg)
 
     # --- Step A: enable Gemini APIs --------------------------------------
-    step("Enabling Gemini APIs…")
+    # Like the console's "Ready to build? Enable APIs" button: enables
+    # Gemini + all Agent Platform APIs, not just the 4 core ones.
+    step("Enabling Gemini APIs + Agent Platform APIs (like console Enable APIs)…")
     try:
-        enabled_apis = enable_api.enable_gemini_apis(credentials, project_id)
+        enabled_apis = enable_api.enable_gemini_apis(credentials, project_id, on_progress=step)
     except Exception as e:
         raise JobFailed(f"Could not enable Gemini APIs: {e}") from e
     step(f"Enabled: {', '.join(enabled_apis)}")
@@ -71,15 +73,21 @@ def run_extraction(credentials: dict, project_id: str, tmp_dir: Path,
     except Exception as e:
         step(f"Org policy Grant Access failed ({e}) — trying org policy anyway.")
 
-    # --- Step B: org policy (once) ---------------------------------------
-    step("Checking org policy (DisableServiceAccountKeyCreation)…")
+    # --- Step B: org policies (all of them) ------------------------------
+    # Not just DisableServiceAccountKeyCreation — also the managed
+    # version, Block service account API key bindings
+    # (iam.managed.disableServiceAccountApiKeyCreation, search "apikey"),
+    # Disable service account creation, and Disable service account
+    # key upload. Each one: Fix Access, then Override parent's policy,
+    # new rule, Enforcement Off — on project AND organisation.
+    step("Checking org policies (key creation, API key bindings, SA creation, key upload)…")
     try:
-        result = org_policy.disable_key_creation_policy(credentials, project_id)
+        result = org_policy.disable_key_creation_policy(credentials, project_id, on_progress=step)
     except Exception as e:
         raise JobFailed(f"Could not update org policy: {e}") from e
     step({
-        "updated": "Org policy updated — key creation allowed.",
-        "created": "Org policy created — key creation allowed.",
+        "updated": "Org policies updated — key creation and API key bindings allowed.",
+        "created": "Org policies created — key creation and API key bindings allowed.",
         "skipped-no-org": "No organisation on this project — org-policy step skipped.",
         "skipped-no-permission": "No org-policy permission — step skipped; key creation may still be blocked.",
     }[result])

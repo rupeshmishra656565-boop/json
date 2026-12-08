@@ -1,15 +1,33 @@
-"""Step C — fix the DisableServiceAccountKeyCreation org policy (once only).
+"""Step C — fix the org policies that block Gemini / service account keys.
 
-Console path this replaces: IAM & Admin > Organization policies >
-search "DisableServiceAccountKeyCreation" > active policy >
+Console path this replaces, for EACH policy below: IAM & Admin >
+Organization policies > search the policy name > active policy >
+Manage policy > (Fix Access / Grant Access if offered) >
 Manage policy > Override parent's policy > Add a rule >
 Enforcement: Off > Done > Set policy.
 
-Notes from the earlier analysis:
-- In organisations created on/after 3 May 2024 this constraint is
-  enforced by default, which is why key creation is refused until it
-  is turned off.
-- Needs role roles/orgpolicy.policyAdmin on the organisation.
+Policies fixed here (all boolean, set to Off / Override, on BOTH
+project and organisation):
+  1. Disable service account key creation
+     - legacy:  iam.disableServiceAccountKeyCreation
+     - managed: iam.managed.disableServiceAccountKeyCreation
+       (enforced by default on organisations created on/after 3 May 2024)
+  2. Block service account API key bindings
+     - managed: iam.managed.disableServiceAccountApiKeyCreation
+       (search "apikey" / "Block service" in Organization policies —
+        this is the one that blocks Gemini API keys bound to a
+        service account; without it off, the Gemini API key cannot
+        be enabled/used)
+  3. Disable service account creation
+     - legacy:  iam.disableServiceAccountCreation
+     - managed: iam.managed.disableServiceAccountCreation
+  4. Disable service account key upload
+     - legacy:  iam.disableServiceAccountKeyUpload
+     - managed: iam.managed.disableServiceAccountKeyUpload
+
+Notes:
+- Needs role roles/orgpolicy.policyAdmin on the organisation
+  (the job runner grants it first — auto Fix Access / Grant Access).
 - If the project has NO organisation (plain free-trial project), there
   is no policy to fix — skip this step entirely.
 - The change can take up to ~15 minutes to propagate. The job runner
@@ -19,12 +37,18 @@ from googleapiclient.errors import HttpError
 
 from .helpers import authed_service
 
+# (constraint, display name) — every one set to enforce=False / Override.
+CONSTRAINTS = [
+    ("iam.disableServiceAccountKeyCreation", "Disable service account key creation"),
+    ("iam.managed.disableServiceAccountKeyCreation", "Disable service account key creation (managed)"),
+    ("iam.managed.disableServiceAccountApiKeyCreation", "Block service account API key bindings"),
+    ("iam.managed.disableServiceAccountCreation", "Disable service account creation (managed)"),
+    ("iam.disableServiceAccountCreation", "Disable service account creation"),
+    ("iam.managed.disableServiceAccountKeyUpload", "Disable service account key upload (managed)"),
+    ("iam.disableServiceAccountKeyUpload", "Disable service account key upload"),
+]
+# Backwards-compatible name for the original constraint.
 CONSTRAINT = "iam.disableServiceAccountKeyCreation"
-# Org Policy v2 policy name is projects/{project}/policies/{constraint}
-# — exactly ONE segment after "policies/". The old value
-# "constraints/iam.disableServiceAccountKeyCreation" made the name
-# ".../policies/constraints/iam.disableServiceAccountKeyCreation", which
-# the API rejects: does not match "^projects/[^/]+/policies/[^/]+$".
 POLICY_NAME = CONSTRAINT
 
 
@@ -52,13 +76,19 @@ def _is_not_found(e: HttpError) -> bool:
     return "POLICY_NOT_FOUND" in text or "POLICY_NOT_FOUND" in str(e)
 
 
-def _policy_body(parent_resource: str) -> dict:
+def _policy_body(parent_resource: str, constraint: str) -> dict:
     # A boolean policy with enforced=False = "Off" in the console.
     # inheritFromParent=False is "Override parent's policy" in the
     # console — the policy shows as Override, not "Inherit parent's
     # policy", with rule Enforcement: Off.
+    # Org Policy v2 policy name is {parent}/policies/{constraint} —
+    # exactly ONE segment after "policies/". The old value
+    # "constraints/iam.disableServiceAccountKeyCreation" made the name
+    # ".../policies/constraints/iam.disableServiceAccountKeyCreation",
+    # which the API rejects: does not match
+    # "^projects/[^/]+/policies/[^/]+$".
     return {
-        "name": f"{parent_resource}/policies/{POLICY_NAME}",
+        "name": f"{parent_resource}/policies/{constraint}",
         "spec": {
             # Boolean policy: enforce=False is "Off" in the console.
             # (Must be a JSON boolean, not the string "false".)
@@ -81,39 +111,40 @@ def _get_org_id(credentials, project_id: str) -> str | None:
     return None
 
 
-def _set_policy(policies, parent_resource: str) -> str:
+def _set_policy(policies, parent_resource: str, constraint: str) -> str:
     """GET then PATCH (if it exists) or CREATE (if 404) one policy.
-    Returns 'updated' | 'created'. Raises HttpError on other errors."""
+    Returns 'updated' | 'created' | 'skipped'. Raises HttpError on
+    other errors (caller decides whether to continue)."""
+    name = f"{parent_resource}/policies/{constraint}"
     try:
-        existing = policies.get(
-            name=f"{parent_resource}/policies/{POLICY_NAME}").execute()
+        existing = policies.get(name=name).execute()
     except HttpError as e:
         if _is_not_found(e):
             existing = None
         elif _status(e) in (403, 400):
-            return "skipped-no-org"
+            return "skipped"
         else:
             raise
     if existing:
         try:
             policies.patch(
-                name=f"{parent_resource}/policies/{POLICY_NAME}",
+                name=name,
                 # Org Policy v2: updateMask must be "policy.spec"
                 # (not "spec") — "spec" gives 400 INVALID_UPDATE_MASK:
                 # "update mask field must be empty, policy.spec,
                 #  policy.dry_run_spec or *".
                 updateMask="policy.spec",
-                body=_policy_body(parent_resource)).execute()
+                body=_policy_body(parent_resource, constraint)).execute()
         except HttpError as e:
             if _is_not_found(e):
                 policies.create(
                     parent=parent_resource,
-                    body=_policy_body(parent_resource)).execute()
+                    body=_policy_body(parent_resource, constraint)).execute()
                 return "created"
             raise
         return "updated"
     policies.create(
-        parent=parent_resource, body=_policy_body(parent_resource)).execute()
+        parent=parent_resource, body=_policy_body(parent_resource, constraint)).execute()
     return "created"
 
 
@@ -207,41 +238,44 @@ def ensure_org_policy_access(credentials, project_id: str) -> dict:
     return result
 
 
-def disable_key_creation_policy(credentials, project_id: str) -> str:
-    """Set DisableServiceAccountKeyCreation to Off (Override parent's
-    policy, Enforcement: Off) on BOTH levels, so the console shows
-    Override — not "Inherit parent's policy" — in both places:
-      1. the project:  projects/<id>/policies/iam.disableServiceAccountKeyCreation
-      2. the organisation (if any): organizations/<org>/policies/...
+def disable_key_creation_policy(credentials, project_id: str, on_progress=None) -> str:
+    """Set EVERY blocking org policy to Off (Override parent's policy,
+    Enforcement: Off) on BOTH levels, so the console shows Override —
+    not "Inherit parent's policy" — in both places:
+      1. the project:  projects/<id>/policies/<constraint>
+      2. the organisation (if any): organizations/<org>/policies/<constraint>
+    One constraint failing (403 / not available on this org) does not
+    stop the others — each is logged and the job continues.
     Returns 'updated' | 'created' | 'skipped-no-org' | 'skipped-no-permission'.
     The organisation step is best-effort: if it fails with 403 the
-    project policy alone is usually enough for key creation, so the
-    project result is returned instead of failing the job."""
+    project policy alone is usually enough, so the project result is
+    returned instead of failing the job."""
     org = authed_service(credentials, "orgpolicy", "v2")
     project_parent = f"projects/{project_id}"
-    try:
-        project_result = _set_policy(
-            org.projects().policies(), project_parent)
-    except HttpError as e:
-        if _status(e) == 403:
-            project_result = "skipped-no-permission"
-        else:
-            raise
-
     org_id = _get_org_id(credentials, project_id)
-    org_result = None
+    parents = [(project_parent, org.projects().policies())]
     if org_id:
-        try:
-            org_result = _set_policy(
-                org.organizations().policies(), f"organizations/{org_id}")
-        except HttpError as e:
-            if _status(e) != 403:
-                raise
-            # Org-level 403: project policy may still be enough.
-            org_result = None
+        parents.append((f"organizations/{org_id}", org.organizations().policies()))
 
-    if project_result in ("updated", "created"):
-        return project_result
-    if org_result in ("updated", "created"):
-        return org_result
-    return project_result
+    fixed = 0
+    any_permission_error = False
+    for constraint, display in CONSTRAINTS:
+        for parent_resource, policies in parents:
+            try:
+                result = _set_policy(policies, parent_resource, constraint)
+            except HttpError as e:
+                if _status(e) == 403:
+                    any_permission_error = True
+                    result = "skipped"
+                else:
+                    raise
+            if result in ("updated", "created"):
+                fixed += 1
+                if on_progress:
+                    level = "project" if parent_resource.startswith("projects/") else "organisation"
+                    on_progress(f"Org policy fixed ({level}): {display} — Off (Override parent's policy).")
+    if fixed:
+        return "updated"
+    if any_permission_error:
+        return "skipped-no-permission"
+    return "skipped-no-org"
