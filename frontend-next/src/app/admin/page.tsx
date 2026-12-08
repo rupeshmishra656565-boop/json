@@ -40,10 +40,39 @@ export default function AdminPage() {
     setKeys((prev) => prev.filter((k) => k.code !== code));
   }
 
-  function copy(code: string) {
-    navigator.clipboard?.writeText(code).catch(() => {});
-    setCopied(code);
-    setTimeout(() => setCopied(null), 1500);
+  async function copy(code: string) {
+    // Robust copy: Clipboard API first, textarea fallback for
+    // browsers / WebViews where clipboard.writeText is blocked.
+    // Only show "Copied" when it actually worked.
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = code;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopied(code);
+      setTimeout(() => setCopied(null), 1500);
+    } else {
+      setError("Copy failed — long-press the key to copy it manually.");
+    }
   }
 
   return (
@@ -83,19 +112,21 @@ export default function AdminPage() {
           {keys.length === 0 ? (
             <p className="muted">No keys yet.</p>
           ) : (
-            <ul className="steps">
+            <ul className="key-list">
               {keys.map((k) => (
-                <li className="step" key={k.code}>
-                  <div className="step-body">
-                    <span className="step-label" style={{ fontFamily: "monospace" }}>{k.code}</span>
-                    <span className="step-hint">
+                <li className="key-row" key={k.code}>
+                  <div className="key-main">
+                    <span className="key-code">{k.code}</span>
+                    <span className="key-meta">
                       {k.used ? "Used" : k.expired ? "Expired" : `${Math.floor(k.expires_in_seconds / 60)}m ${k.expires_in_seconds % 60}s left`}
                     </span>
                   </div>
-                  <button className="secondary" onClick={() => copy(k.code)}>
-                    {copied === k.code ? "Copied ✓" : "Copy"}
-                  </button>
-                  <button className="secondary" onClick={() => revoke(k.code)}>Revoke</button>
+                  <div className="key-actions">
+                    <button className="secondary" onClick={() => copy(k.code)}>
+                      {copied === k.code ? "Copied ✓" : "Copy"}
+                    </button>
+                    <button className="secondary" onClick={() => revoke(k.code)}>Revoke</button>
+                  </div>
                 </li>
               ))}
             </ul>
